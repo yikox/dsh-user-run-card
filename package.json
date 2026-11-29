@@ -1,0 +1,45 @@
+{
+  "name": "dsh-user-run-card",
+  "version": "0.1.9",
+  "description": "用户确认后才在工作区执行的会话运行卡",
+  "type": "module",
+  "engines": {
+    "node": ">=22",
+    "dsh": "0.2.2-rc.5"
+  },
+  "exports": {
+    ".": "./src/host.mjs",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src/*.mjs",
+    "client.js",
+    "cordis.patch.yml",
+    "skills/",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "peerDependencies": {
+    "zod": "^4.6.6"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-action-cards",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-api-remotes"
+      ],
+      "external": [
+        "react"
+      ]
+    }
+  }
+}

@@ -1,0 +1,11 @@
+# Local dependencies and build output
+node_modules/
+/dist/
+/coverage/
+*.tgz
+
+# Local credentials and logs
+.env
+.env.*
+*.log
+.DS_Store
