@@ -12,6 +12,9 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     requestUnavailable: '运行请求暂不可用，未启动。', 'read-only': '当前会话为只读，未启动。',
     exitCode: '退出码', signal: '信号', stdout: '标准输出', stderr: '错误输出', truncated: '仅保留末尾输出。',
     output: '输出', waitingOutput: '等待输出…', emptyOutput: '无输出',
+    sendResult: '本次运行结束后自动发送结果给 AI', sendResultHint: '只在确认本次输出可发送时勾选。',
+    autoSendUnconfirmed: '未能确认自动发送，请先查看会话，再按需手动发送。',
+    cardRunning: '运行卡执行中', cardFinished: '运行卡已结束',
     insertStdout: '将标准输出填入输入框', insertStderr: '将错误输出填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
     interactive: '交互', terminal: '终端', insertTerminal: '将终端输出填入输入框', terminalInput: '终端键盘输入',
     terminalInputHint: '点击此处输入 · 支持方向键、回车、Ctrl+C', terminalInputPaused: '终端输入暂不可用',
@@ -39,6 +42,9 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     requestUnavailable: 'The request is unavailable. Nothing started.', 'read-only': 'The session is read-only. Nothing started.',
     exitCode: 'Exit code', signal: 'Signal', stdout: 'Standard output', stderr: 'Standard error', truncated: 'Only the tail of the output is shown.',
     output: 'Output', waitingOutput: 'Waiting for output…', emptyOutput: 'No output',
+    sendResult: 'Automatically send this run’s result to AI', sendResultHint: 'Only check this if the output is safe to share.',
+    autoSendUnconfirmed: 'Automatic delivery could not be confirmed. Check the conversation before sending manually.',
+    cardRunning: 'Run card in progress', cardFinished: 'Run card finished',
     insertStdout: 'Add standard output to the prompt', insertStderr: 'Add standard error to the prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
     interactive: 'Interactive', terminal: 'Terminal', insertTerminal: 'Add terminal output to the prompt', terminalInput: 'Terminal keyboard input',
     terminalInputHint: 'Click to type · Arrow keys, Enter, Ctrl+C', terminalInputPaused: 'Terminal input unavailable',
@@ -103,6 +109,8 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 .dsh-run-terminal-keys { display:grid; gap:4px; margin-top:5px; }
 .dsh-run-terminal-keys textarea { box-sizing:border-box; width:100%; resize:none; padding:6px 8px; color:inherit; background:transparent; border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-sm); font:inherit; }
 .dsh-run-tag { flex:none; font-size:11px; color:var(--dsw-alias-label-tertiary); }
+.dsh-run-send-result { display:flex; align-items:center; gap:6px; width:fit-content; margin:6px 0; }
+.dsh-run-send-result input { margin:0; flex:none; }
 .dsh-run-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-other { border-top:1px solid var(--dsw-alias-border-l1); max-height:min(44vh,380px); overflow:auto; }
 .dsh-run-other > summary { padding:4px 12px; font-size:12px; color:var(--dsw-alias-label-tertiary); cursor:pointer; }
@@ -110,6 +118,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 `;
 
   const DOCK = 'conversation.input.dock';
+  const ACTION = 'user_run';
   const PRESET = 'collaborative-editor';
   const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied', 'terminal-unavailable']);
   const svg = (variant, ...children) => h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true, 'data-run-icon': variant }, ...children);
@@ -271,6 +280,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     const { callId, action } = proposal;
     const [submission, setSubmission] = useState(null);
     const [other, setOther] = useState(null);
+    const [sendResultAttempt, setSendResultAttempt] = useState(null);
     // Refs close the double-click window before React renders. The next attempt has a new key.
     const submitGate = useRef(null);
     const otherGate = useRef(null);
@@ -283,10 +293,13 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     const running = isActive(phase) || (waiting?.state === 'accepted' && waiting.verb === 'run');
     const spinning = submitting || running;
     const unconfirmed = waiting?.state === 'unconfirmed';
-    const final = FINISHED_PHASES.has(phase) || INVALIDATED_PHASES.has(phase);
+    const rerunnable = FINISHED_PHASES.has(phase);
+    const final = rerunnable || INVALIDATED_PHASES.has(phase);
     const canUseCard = !spinning && !unconfirmed && waiting?.state !== 'requesting';
     const removing = other?.attempt === attempt && other.status === 'removing';
-    const canRun = canUseCard && !removing && executionAvailable && !agentBusy && (pending || FINISHED_PHASES.has(phase));
+    const showRun = executionAvailable && !spinning && !unconfirmed && (pending || rerunnable);
+    const canRun = showRun && canUseCard && !removing && !agentBusy;
+    const sendResult = sendResultAttempt === attempt;
     const canDismiss = canUseCard && pending;
     const canRemove = canUseCard && final;
     const canStop = phase === 'running';
@@ -302,14 +315,20 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
         || (submitGate.current && submitGate.current.attempt >= attempt)) return;
       const marker = { attempt, verb };
       submitGate.current = marker;
-      if (verb === 'run') revealOutput();
+      let payload;
+      if (verb === 'run') {
+        if (!pending) payload = { attempt };
+        if (sendResult) payload = { ...payload, sendResult: true };
+        setSendResultAttempt(null);
+        revealOutput();
+      }
       setSubmission({ ...marker, state: 'requesting' });
       const markUnconfirmed = code => {
         const errorCode = typeof code === 'string' && errorCodePattern.test(code) ? code : undefined;
         setSubmission({ ...marker, state: 'unconfirmed', errorCode });
       };
       try {
-        const result = await send(callId, verb, verb === 'run' && !pending ? { attempt } : undefined);
+        const result = await send(callId, verb, payload);
         if (submitGate.current !== marker) return;
         if (result?.status === 'refused') {
           const reason = result.reason;
@@ -353,8 +372,12 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       }
     }
 
+    function changeSendResult(event) {
+      if (canRun && event.nativeEvent?.isTrusted) setSendResultAttempt(event.currentTarget.checked ? attempt : null);
+    }
+
     return { phase, pending, visiblePhase, status, spinning, unconfirmed, executionAvailable, canDismiss, canRun,
-      rerunnable: FINISHED_PHASES.has(phase), canRemove, canStop, auxiliary, attempt, final,
+      showRun, sendResult, changeSendResult, canRemove, canStop, auxiliary, attempt, final,
       errorCode: waiting?.errorCode, data, submit, control };
   }
 
@@ -364,9 +387,8 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     }, image);
     if (run.spinning) return [spinner(), run.canStop
       ? icon('stop', 'stop', run.auxiliary === 'stopping', event => void run.control('stop', event), stopIcon()) : null];
-    const canShowRun = run.executionAvailable && !run.unconfirmed && (run.pending || run.rerunnable);
     const runLabel = run.pending ? 'run' : 'rerun';
-    return [canShowRun ? icon(runLabel, agentBusy ? 'busy' : runLabel, !run.canRun,
+    return [run.showRun ? icon(runLabel, agentBusy ? 'busy' : runLabel, !run.canRun,
       event => void run.submit('run', event), run.pending ? playIcon() : rerunIcon()) : null,
     run.canRemove ? icon('remove', 'removeHint', run.auxiliary === 'removing',
       event => void run.control('remove', event), removeIcon()) : null];
@@ -382,12 +404,16 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
         typeof scriptPath === 'string' ? h('span', null, t('script'), ': ', h('code', { dir: 'ltr' }, scriptPath)) : null),
       h('pre', { key: 'command', dir: 'ltr', 'aria-label': t('command') }, command),
       revisedFrom ? h('div', { key: 'revisedFrom' }, t('revisedFrom'), ': ', revisedFrom.title) : null,
+      run.showRun ? h('label', { key: 'sendResult', className: 'dsh-run-send-result', title: t('sendResultHint') },
+        h('input', { type: 'checkbox', checked: run.sendResult, disabled: !run.canRun, onChange: run.changeSendResult }),
+        t('sendResult')) : null,
       pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, t(run.executionAvailable ? 'scope' : 'wrong-preset'),
         canDismiss ? h('button', { type: 'button', onClick: event => void run.submit('dismiss', event) }, t('cancel')) : null) : null,
       unconfirmed ? h('p', { key: 'unconfirmed' }, t('unknownHelp')) : null,
       unconfirmed && errorCode !== undefined ? h('p', { key: 'errorCode' }, t('errorCode'), ': ', h('code', null, errorCode)) : null,
       typeof data.exitCode === 'number' ? h('div', { key: 'exit' }, t('exitCode'), ': ', String(data.exitCode)) : null,
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
+      data.autoSendUnconfirmed === true ? h('p', { key: 'autoSendUnconfirmed', role: 'status' }, t('autoSendUnconfirmed')) : null,
       run.spinning || run.final ? proposal.details.interactive === true
         ? h(TerminalPane, { key: 'terminal-' + run.attempt, proposal, run, busy, send: terminalSend, appendOutput, t })
         : h(OutputPane, { key: 'output-' + run.attempt, data: isActive(phase) ? data.liveOutput : data,
@@ -431,7 +457,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     const executionAvailable = useProjection('agentPreset') === PRESET;
     const agentBusy = useSession(session => session.running) ?? false;
     const decisions = view?.decisions ?? {};
-    const all = Object.values(view?.proposals ?? {}).filter(p => p.action === 'user_run' && hasRunDetails(p));
+    const all = Object.values(view?.proposals ?? {}).filter(p => p.action === ACTION && hasRunDetails(p));
     const byId = new Map(all.map(proposal => [proposal.callId, proposal]));
     const proposals = all.filter(p => decisions[p.callId]?.phase !== 'removed')
       .sort((a, b) => b.turn - a.turn || a.callId.localeCompare(b.callId));
@@ -444,6 +470,27 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       h('style', null, STYLE), row(primary), history.length ? h(RunHistory, { history, row, t }) : null);
   }
 
+  function SessionRunStatus({ sessionId, useSessions, t, showLabel = false }) {
+    // The global control stream carries attached sessions' projections without opening each row's session.
+    const state = useSessions(s => {
+      const decisions = s.projectionsBySession[sessionId]?.values.actionCards?.decisions;
+      let finished = false;
+      for (const { action, phase } of Object.values(decisions ?? {})) {
+        if (action !== ACTION) continue;
+        if (isActive(phase)) return 'running';
+        if (FINISHED_PHASES.has(phase)) finished = true;
+      }
+      return finished ? 'finished' : null;
+    });
+    if (state === null) return null;
+    const label = t(state === 'running' ? 'cardRunning' : 'cardFinished');
+    const dot = h('svg', { width: 12, height: 12, viewBox: '0 0 12 12',
+      role: showLabel ? undefined : 'img', 'aria-label': showLabel ? undefined : label, 'aria-hidden': showLabel || undefined,
+      'data-run-session-state': state, style: { flex: 'none' } },
+      h('circle', { cx: 6, cy: 6, r: 3.5, fill: state === 'running' ? '#3b82f6' : '#16a34a' }));
+    return showLabel ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 4 } }, dot, label) : dot;
+  }
+
   function TailFallback({ proposal, decision, act, t }) {
     if (decision?.phase === 'removed' || !hasRunDetails(proposal)) return null;
     return h(RunRow, { key: proposal.callId, proposal, decision, agentBusy: false, send: (_id, verb, payload) => act(verb, payload), t });
@@ -452,15 +499,20 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     inject: ['locale', 'slots', 'actionCards', 'remote', 'remote.actionCards', 'conversation', 'sessions'],
     apply(ctx) {
       ctx.effect(() => ctx.locale.register('userRunCard', { en, zh }), 'user-run-card: messages');
-      ctx.effect(() => ctx.actionCards.register({ action: 'user_run', locale: 'userRunCard', Body: TailFallback }), 'user-run-card: fallback body');
+      ctx.effect(() => ctx.actionCards.register({ action: ACTION, locale: 'userRunCard', Body: TailFallback }), 'user-run-card: fallback body');
+      for (const [name, showLabel] of [['sidebar.session.row.trailing', false], ['sidebar.session.row.hover', true]]) {
+        ctx.slots.inject(name, () => ctx.slots.register({ name, id: 'dsh-user-run-card.status', order: 20, locale: 'userRunCard' },
+          props => h(SessionRunStatus, { ...props, showLabel })));
+      }
       ctx.slots.inject(DOCK, () => ctx.slots.register({
         name: DOCK, id: 'dsh-user-run-card', order: 1, locale: 'userRunCard',
         inject(sessionId) {
           const binding = ctx.sessions.binding(sessionId);
           return {
             async send(callId, verb, payload) {
-              // Don't let a stale terminal component write after its session binding has been replaced.
-              if (verb === 'terminal-input' && (!binding || ctx.sessions.binding(sessionId) !== binding)) return { status: 'refused' };
+              // Terminal input and opt-in delivery both belong to the exact session binding that rendered the control.
+              if ((verb === 'terminal-input' || (verb === 'run' && payload?.sendResult === true))
+                && (!binding || ctx.sessions.binding(sessionId) !== binding)) return { status: 'refused', reason: 'stale-attempt' };
               // Typert expects the optional payload to occupy its own argument slot.
               const result = await ctx.remote.actionCards.act(sessionId, callId, verb, payload);
               return result.ok ? result.value : { status: 'unconfirmed', errorCode: result.error?.code };

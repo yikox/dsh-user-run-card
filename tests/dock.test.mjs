@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { ACTION } from '../src/runner.mjs';
 
 async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } }), executionAvailable = true) {
-  let plugin, dock, descriptor, hook = 0;
+  let plugin, hook = 0;
+  const entries = new Map();
   const values = [], calls = [], layoutEffects = [], appended = [];
   const binding = { sessionId: 'session' };
   let currentBinding = binding, draft = 'existing draft', draftResult = 'applied';
@@ -34,7 +35,10 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
       if (draftResult === 'applied') draft += '\n\n' + options.prompt;
       return draftResult;
     } } },
-    slots: { inject(slot, fn) { assert.equal(slot, 'conversation.input.dock'); fn(); }, register(registration, component) { descriptor = registration; dock = component; } },
+    slots: {
+      inject(_slot, fn) { fn(); },
+      register(registration, component) { entries.set(registration.name, { registration, component }); },
+    },
     remote: { actionCards: { async act(...args) {
       // The Typert gateway checks the positional count even for optional payloads.
       assert.equal(args.length, 4, 'actionCards/act expects four positional arguments');
@@ -56,6 +60,7 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
     if (typeof node.type === 'function') return walk(node.type(node.props));
     return [node, ...node.children.flatMap(walk)];
   };
+  const { registration: descriptor, component: dock } = entries.get('conversation.input.dock');
   const bound = descriptor.inject('session');
   const render = (busy = false, next = view) => {
     hook = 0;
