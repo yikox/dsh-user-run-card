@@ -1,10 +1,10 @@
 import { constants } from 'node:fs';
 import { open, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, normalize, relative, sep } from 'node:path';
+import { renderTerminalText } from './terminal-output.mjs';
 
 const COMMAND_BYTES = 16384;
 const OUTPUT_CHARS = 8192;
-const TIMEOUT_MS = 120000;
 const LIVE_OUTPUT_MS = 400;
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
 const ESCAPES = new RegExp(CONTROLS.source, 'gu');
@@ -16,10 +16,12 @@ function reviewedPath(s) {
 
 export function isDraft(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (Object.keys(value).some(key => !['workdir', 'command', 'scriptPath'].includes(key))) return false;
+  if (Object.keys(value).some(key => !['workdir', 'command', 'scriptPath', 'revises'].includes(key))) return false;
   return reviewedPath(value.workdir) && typeof value.command === 'string' && value.command.trim() !== ''
     && !CONTROLS.test(value.command) && Buffer.byteLength(value.command, 'utf8') <= COMMAND_BYTES
-    && (value.scriptPath === undefined || reviewedPath(value.scriptPath));
+    && (value.scriptPath === undefined || reviewedPath(value.scriptPath))
+    && (value.revises === undefined || (typeof value.revises === 'string'
+      && value.revises.length > 0 && value.revises.length <= 256 && !/\s/u.test(value.revises) && !CONTROLS.test(value.revises)));
 }
 
 function inWorkspace(path, root) {
@@ -74,14 +76,15 @@ export async function prepareSandbox(shell, draft, readPolicy) {
 
 export function resolveReviewedRun(shell, draft, sandboxPolicy, signal) {
   const { command, workdir } = draft;
-  const spec = shell.resolve({ command, workdir, timeoutMs: TIMEOUT_MS, dshEnv: {}, sandboxPolicy, signal });
-  if (spec.workdir !== workdir || spec.command !== command || spec.sandboxPolicy?.mode !== 'workspace-write'
-    || spec.sandboxPolicy.workspaceRoot !== sandboxPolicy.workspaceRoot || spec.onExpiry === 'none') return undefined;
+  const spec = shell.resolve({ command, workdir, onExpiry: 'none', dshEnv: {}, sandboxPolicy, signal });
+  if (spec.workdir !== workdir || spec.command !== command || spec.onExpiry !== 'none' || spec.signal !== signal
+    || spec.sandboxPolicy?.mode !== 'workspace-write' || spec.sandboxPolicy.workspaceRoot !== sandboxPolicy.workspaceRoot
+    || spec.sandboxPolicy.additionalWritableRoots?.length !== 0) return undefined;
   return spec;
 }
 
 function output(part) {
-  const text = typeof part?.text === 'string' ? part.text.replace(ESCAPES, '') : '';
+  const text = typeof part?.text === 'string' ? renderTerminalText(part.text).replace(ESCAPES, '') : '';
   const tail = text.slice(-OUTPUT_CHARS).replace(/^[\udc00-\udfff]/u, '');
   return { text: tail, truncated: part?.truncated === true || part?.lossy === true || text.length > OUTPUT_CHARS };
 }
@@ -109,9 +112,8 @@ function receipt(result) {
 
 function sampleOutput({ stdout, stderr }, signal, publish, onError) {
   let previous = { stdout: '', stderr: '', truncated: false };
-  let ticksLeft = Math.floor(TIMEOUT_MS / LIVE_OUTPUT_MS);
   const timer = setInterval(() => {
-    if (signal.aborted || ticksLeft-- <= 0) {
+    if (signal.aborted) {
       clearInterval(timer);
       return;
     }

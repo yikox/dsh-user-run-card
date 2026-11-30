@@ -4,6 +4,7 @@ import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDraft } from '../src/bash.mjs';
+import { renderTerminalText } from '../src/terminal-output.mjs';
 import { createRunCard, ACTION } from '../src/runner.mjs';
 
 const success = { exitCode: 0, stdout: { text: 'hello\n' }, stderr: { text: '' } };
@@ -12,18 +13,19 @@ async function fixture(t, run = () => success, observed = {}) {
   const temp = await mkdtemp(join(tmpdir(), 'dsh-user-run-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const root = await realpath(temp);
-  const agent = { id: 'parent', ctx: { preset: 'collaborative-editor' }, status: 'idle', session: { id: 'session' } };
-  const decisions = Object.create(null), specs = [], order = [];
+  const agent = { id: 'parent', ctx: {}, status: 'idle', session: { id: 'session' } };
+  const decisions = Object.create(null), proposals = Object.create(null), specs = [], order = [];
+  let preset = 'collaborative-editor';
   const policy = { mode: 'workspace-write', workspaceRoot: root, additionalWritableRoots: ['/not-approved-for-this-card'] };
   const ctx = {
     agents: { get: id => id === agent.id ? agent : undefined },
-    agentPresets: { composedPreset: context => context.preset },
+    agentPresets: { composedPreset: () => preset },
     sandboxPolicy: { resolve: () => policy },
     actionCards: {
-      view(session) { assert.equal(session, agent.session); return { decisions }; },
+      view(session) { assert.equal(session, agent.session); return { decisions, proposals }; },
       record(sessionAgent, decision) { assert.equal(sessionAgent, agent); decisions[decision.callId] = decision; order.push(decision.phase); },
     },
-    shell: { sandboxMode: 'workspace-write', resolve: req => ({ ...req, onExpiry: 'kill' }), async execute(spec) {
+    shell: { sandboxMode: 'workspace-write', resolve: req => ({ ...req, timeoutMs: 60000, onExpiry: req.onExpiry ?? 'kill' }), async execute(spec) {
       order.push('spawn'); specs.push(spec);
       const empty = { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) };
       return { observed: { stdout: empty, stderr: empty, ...observed }, result: () => run(spec) };
@@ -33,7 +35,8 @@ async function fixture(t, run = () => success, observed = {}) {
   const runner = createRunCard(ctx, { safeParse: value => ({ success: isDraft(value), data: value }) });
   const proposal = { action: ACTION, callId: 'card-1', details: { workdir: root, command: 'printf hello\n' } };
   const click = (p = proposal, verb = 'run', payload) => runner.kind.act(agent, p, verb, payload);
-  return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click };
+  proposals[proposal.callId] = proposal;
+  return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click, setPreset: value => { preset = value; } };
 }
 
 test('proposal only, synthetic verb, and injected action payload do not start a process', async t => {
@@ -46,7 +49,7 @@ test('proposal only, synthetic verb, and injected action payload do not start a 
   assert.deepEqual(Object.keys(f.decisions), []);
 });
 
-test('one click launches the reviewed text in a narrower workspace sandbox and records the receipt', async t => {
+test('a user action in the editor runs the reviewed text in a narrower sandbox with no deadline', async t => {
   const f = await fixture(t);
   assert.equal((await f.click()).status, 'accepted');
   await f.runner.waitForRuns();
@@ -54,9 +57,11 @@ test('one click launches the reviewed text in a narrower workspace sandbox and r
   const [spec] = f.specs;
   assert.equal(spec.command, f.proposal.details.command);
   assert.equal(spec.workdir, f.root);
-  assert.equal(spec.timeoutMs, 120000);
+  assert.equal(spec.onExpiry, 'none');
+  assert.equal(spec.timeoutMs, 60000); // A host diagnostic value, not an armed deadline.
+  assert.equal(spec.signal.aborted, false);
   assert.deepEqual(spec.sandboxPolicy, { mode: 'workspace-write', workspaceRoot: f.root, additionalWritableRoots: [] });
-  assert.deepEqual(f.decisions['card-1'].data, { exitCode: 0, signal: null, stdout: 'hello\n', stderr: '', truncated: false });
+  assert.deepEqual(f.decisions['card-1'].data, { attempt: 1, exitCode: 0, signal: null, stdout: 'hello\n', stderr: '', truncated: false });
 });
 
 test('concurrent clicks, repetition after success and restart never launch the card twice', async t => {
@@ -92,11 +97,8 @@ test('file cards compare the exact UTF-8 script and do not execute a changed or 
   assert.equal(f.specs[0].command, command);
 });
 
-test('wrong preset, read-only, full access, and outside directories fail closed', async t => {
+test('read-only, full access, and outside directories fail closed', async t => {
   const f = await fixture(t);
-  f.agent.ctx.preset = 'standard';
-  assert.equal((await f.click()).reason, 'wrong-preset');
-  f.agent.ctx.preset = 'collaborative-editor';
   f.policy.mode = 'read-only';
   assert.equal((await f.click()).reason, 'workspace-write-required');
   f.policy.mode = 'danger-full-access';
@@ -134,15 +136,64 @@ test('completion reports sandbox denial, non-zero status and bounded output with
   assert.equal(f.specs.length, 1);
 });
 
-test('execution cannot be reached via the preset’s other model tools', async t => {
+test('other presets cannot propose or start a card, and the editor cannot run or click it through model tools', async t => {
   const f = await fixture(t);
-  for (const name of ['cua', 'bash', 'extended_terminal_exec', 'run_code', 'session_dispatch_create', 'session_dispatch_prompt']) {
-    assert.match(f.runner.guard({ name, agent: f.agent }), /cannot run commands/u);
-  }
-  assert.equal(f.runner.guard({ name: 'propose_action', arguments: { action: ACTION }, agent: f.agent }), undefined);
-  f.agent.ctx.preset = 'standard';
-  assert.equal(f.runner.guard({ name: 'bash', agent: f.agent }), undefined);
-  assert.match(f.runner.guard({ name: 'propose_action', arguments: { action: ACTION }, agent: f.agent }), /only in/u);
+  const proposal = { agent: f.agent, name: 'propose_action', arguments: { action: ACTION, details: f.proposal.details } };
+  assert.equal(f.runner.guard(proposal), undefined);
+  assert.match(f.runner.guard({ agent: f.agent, name: 'cua' }), /cannot/u);
+  assert.match(f.runner.guard({ agent: f.agent, name: 'bash' }), /cannot/u);
+  f.setPreset('standard');
+  assert.match(f.runner.guard(proposal), /collaborative editor/u);
+  f.ctx.sandboxPolicy.resolve = () => assert.fail('should not resolve sandbox for other presets');
+  assert.equal((await f.click()).reason, 'wrong-preset');
+  assert.deepEqual(f.specs, []);
+  assert.deepEqual(Object.keys(f.decisions), []);
+});
+
+test('a busy, dead, or child agent cannot start a card', async t => {
+  const f = await fixture(t);
+  f.agent.status = 'running';
+  assert.equal((await f.click()).reason, 'session-busy');
+  f.agent.status = 'idle';
+  const child = { ...f.agent, session: { id: 'child-session', header: { origin: 'subagent' } } };
+  f.ctx.agents.get = () => child;
+  assert.equal((await f.runner.kind.act(child, f.proposal, 'run')).reason, 'not-live-root');
+  assert.equal((await f.click()).reason, 'not-live-root');
+  assert.equal(f.specs.length, 0);
+});
+
+test('a new turn or preset switch during file checks prevents an old request from starting', async t => {
+  const f = await fixture(t);
+  const first = f.click();
+  f.agent.status = 'running';
+  assert.equal((await first).reason, 'session-busy');
+  f.agent.status = 'idle';
+  const second = f.click();
+  f.setPreset('standard');
+  assert.equal((await second).reason, 'wrong-preset');
+  assert.equal(f.specs.length, 0);
+});
+
+test('a revision refers to a finished card in the same conversation and never edits its command', async t => {
+  const f = await fixture(t, () => ({ exitCode: 2 }));
+  const original = f.proposal;
+  const exec = { agent: f.agent, name: 'propose_action', arguments: { action: ACTION,
+    details: { ...original.details, command: 'printf fixed', revises: original.callId } } };
+  assert.match(f.runner.guard(exec), /finished run card/u);
+  await f.click();
+  await f.runner.waitForRuns();
+  const first = f.decisions[original.callId];
+  assert.match(f.runner.guard({ ...exec, arguments: { ...exec.arguments, details: { ...exec.arguments.details, revises: 'other-session-id' } } }), /this conversation/u);
+  assert.equal(f.runner.guard(exec), undefined);
+  assert.equal(f.specs.length, 1);
+  assert.equal(f.decisions[original.callId], first);
+  const revised = { ...original, callId: 'card-2', details: exec.arguments.details };
+  assert.equal((await f.click(revised)).status, 'accepted');
+  await f.runner.waitForRuns();
+  assert.equal(f.specs.length, 2);
+  assert.equal(f.specs[0].command, original.details.command);
+  assert.equal(f.specs[1].command, 'printf fixed');
+  assert.equal(f.decisions[original.callId], first);
 });
 
 test('deletion records a terminal tombstone without rerunning or affecting other requests', async t => {
@@ -150,14 +201,14 @@ test('deletion records a terminal tombstone without rerunning or affecting other
   const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }));
   const p = f.proposal;
   assert.deepEqual(f.runner.kind.verbs.remove, { global: true });
-  assert.equal((await f.click(p, 'remove')).reason, 'not-finished');
+  assert.equal((await f.click(p, 'remove', { attempt: 1 })).reason, 'stale-attempt');
   assert.equal((await f.click()).status, 'accepted');
-  assert.equal((await f.click(p, 'remove')).reason, 'not-finished');
+  assert.equal((await f.click(p, 'remove', { attempt: 1 })).reason, 'not-finished');
   finish(success);
   await f.runner.waitForRuns();
-  const removed = await f.click(p, 'remove');
-  assert.deepEqual(removed, { status: 'settled', decision: { callId: p.callId, action: ACTION, phase: 'removed' } });
-  assert.deepEqual(await f.click(p, 'remove'), removed);
+  const removed = await f.click(p, 'remove', { attempt: 1 });
+  assert.deepEqual(removed, { status: 'settled', decision: { callId: p.callId, action: ACTION, phase: 'removed', data: { attempt: 1 } } });
+  assert.deepEqual(await f.click(p, 'remove', { attempt: 1 }), removed);
   assert.deepEqual(await f.click(p, 'run'), removed);
   assert.equal(f.specs.length, 1);
   assert.deepEqual(f.order, ['running', 'spawn', 'succeeded', 'removed']);
@@ -178,15 +229,15 @@ test('stdout and stderr reach the card before exit, without duplicate samples or
   stdout.text = 'first\n';
   t.mock.timers.tick(400);
   assert.equal(f.decisions[callId].phase, 'running');
-  assert.deepEqual(f.decisions[callId].data, { liveOutput: { stdout: 'first\n', stderr: '', truncated: false } });
+  assert.deepEqual(f.decisions[callId].data, { attempt: 1, liveOutput: { stdout: 'first\n', stderr: '', truncated: false } });
   t.mock.timers.tick(800);
   assert.deepEqual(f.order, ['running', 'spawn', 'running']);
   stdout.text = 'first\nsecond\n';
   stderr.text = 'warning\u001b\n';
   stderr.lossy = true;
   t.mock.timers.tick(400);
-  assert.deepEqual(f.decisions[callId].data, { liveOutput: { stdout: 'first\nsecond\n', stderr: 'warning\n', truncated: true } });
-  assert.equal(f.runner.kind.statusFields.includes('liveOutput'), false);
+  assert.deepEqual(f.decisions[callId].data, { attempt: 1, liveOutput: { stdout: 'first\nsecond\n', stderr: 'warning\n', truncated: true } });
+  assert.deepEqual(f.runner.kind.statusFields, ['attempt', 'exitCode', 'signal', 'truncated']);
   assert.equal((await f.click()).decision.phase, 'running');
   assert.equal(f.specs.length, 1);
   finish({ exitCode: 2, stdout: { text: 'first\nsecond\nlast\n' }, stderr: { text: stderr.text, truncated: true } });
@@ -194,7 +245,56 @@ test('stdout and stderr reach the card before exit, without duplicate samples or
   stdout.text = 'not observed after exit';
   t.mock.timers.tick(2000);
   assert.deepEqual(f.order, ['running', 'spawn', 'running', 'running', 'failed']);
-  assert.deepEqual(f.decisions[callId].data, { exitCode: 2, signal: null, stdout: 'first\nsecond\nlast\n', stderr: 'warning\n', truncated: true });
+  assert.deepEqual(f.decisions[callId].data, { attempt: 1, exitCode: 2, signal: null, stdout: 'first\nsecond\nlast\n', stderr: 'warning\n', truncated: true });
+});
+
+test('terminal redraws overwrite a line without deduplicating ordinary logs', () => {
+  const input = 'warning [A\r\nwarning [A\n'
+    + 'progress 2% (old label)\r\x1b[2Kprogress 50%\rprogress 90%\x1b[K\r\n'
+    + 'spinner: |\b/\n\x1b[31mcomplete\x1b[0m\n';
+  assert.equal(renderTerminalText(input), 'warning [A\nwarning [A\nprogress 90%\nspinner: /\ncomplete\n');
+  assert.equal(renderTerminalText('normal\nnormal\ttext\n'), 'normal\nnormal\ttext\n');
+});
+
+test('terminal progress bars on multiple rows update without accumulating past frames', () => {
+  const frame = (row, name, percent) => '\n'.repeat(row) + '\r' + name + ': ' + percent + '%' + '\x1b[A'.repeat(row);
+  let input = 'Downloading';
+  for (let n = 10; n <= 90; n += 10) {
+    input += frame(1, 'weights', n) + frame(2, 'extras', n);
+  }
+  assert.equal(renderTerminalText(input), 'Downloading\nweights: 90%\nextras: 90%');
+});
+
+test('terminal metadata, split escapes and huge cursor moves do not leak or add blank screen rows', () => {
+  const input = '\x1b]0;hidden title\x07'
+    + '\x1b]8;;https://example.invalid\x1b\\label\x1b]8;;\x1b\\\n'
+    + '\x1bPignored\x1b\\real line\nprogress 70%\x1b[';
+  assert.equal(renderTerminalText(input), 'label\nreal line\nprogress 70%');
+  assert.equal(renderTerminalText('one\x1b[999999999999999B\x1b[999999999999999G!\n'), 'one!\n');
+  assert.equal(renderTerminalText('one\x1b\ntwo\x1b]malformed\nthree'), 'one\ntwo\nthree');
+});
+
+test('live snapshots and final receipts use the same terminal progress rows', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let finish;
+  const stderr = { text: 'Preparing\n\rmodel.safetensors: 30%\x1b[' };
+  const stdout = { text: 'log line\nlog line\n' };
+  const read = part => ({ readFrom: () => part });
+  const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }), { stdout: read(stdout), stderr: read(stderr) });
+  await f.click();
+  t.mock.timers.tick(400);
+  assert.equal(f.decisions[f.proposal.callId].data.liveOutput.stderr, 'Preparing\nmodel.safetensors: 30%');
+  stderr.text += 'A\n\rmodel.safetensors: 60%\x1b[A';
+  t.mock.timers.tick(400);
+  assert.deepEqual(f.decisions[f.proposal.callId].data.liveOutput, {
+    stdout: stdout.text, stderr: 'Preparing\nmodel.safetensors: 60%', truncated: false,
+  });
+  stderr.text += '\n\rmodel.safetensors: 100%\x1b[A';
+  finish({ exitCode: 0, stdout, stderr });
+  await f.runner.waitForRuns();
+  assert.equal(f.decisions[f.proposal.callId].phase, 'succeeded');
+  assert.equal(f.decisions[f.proposal.callId].data.stdout, stdout.text);
+  assert.equal(f.decisions[f.proposal.callId].data.stderr, 'Preparing\nmodel.safetensors: 100%');
 });
 
 test('live output keeps a bounded Unicode tail and a broken reader does not interrupt the command', async t => {
@@ -245,4 +345,90 @@ test('unloading stops live sampling and waits for the interrupted receipt', asyn
   await closing;
   assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
   assert.equal(f.specs.length, 1);
+});
+
+test('only a fresh click on the observed completed attempt can rerun; old Run and Stop requests are inert', async t => {
+  let finish;
+  const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }));
+  const p = f.proposal;
+  assert.equal((await f.click(p, 'run', { attempt: 1 })).reason, 'stale-attempt');
+  assert.equal((await f.click()).status, 'accepted');
+  finish({ exitCode: 2 });
+  await f.runner.waitForRuns();
+  assert.equal(f.decisions[p.callId].data.attempt, 1);
+  assert.equal((await f.click()).status, 'settled');
+  const duplicate = await Promise.all([f.click(p, 'run', { attempt: 1 }), f.click(p, 'run', { attempt: 1 })]);
+  assert.deepEqual(duplicate.map(r => r.status).sort(), ['accepted', 'settled']);
+  assert.equal(f.specs.length, 2);
+  assert.equal(f.specs[0].command, f.specs[1].command);
+  assert.equal(f.decisions[p.callId].data.attempt, 2);
+  assert.equal((await f.click(p, 'stop', { attempt: 1 })).reason, 'stale-attempt');
+  assert.equal((await f.click(p, 'remove', { attempt: 1 })).reason, 'stale-attempt');
+  assert.equal(f.specs[1].signal.aborted, false);
+  finish(success);
+  await f.runner.waitForRuns();
+  assert.equal((await f.click(p, 'run', { attempt: 1 })).decision.data.attempt, 2);
+  assert.equal((await f.click(p, 'run', { attempt: 2, command: 'pwd' })).reason, 'invalid-run');
+  assert.equal(f.specs.length, 2);
+});
+
+test('rerun rechecks a reviewed file and will not start if its content changed', async t => {
+  const f = await fixture(t);
+  const scriptPath = join(f.root, 'check.sh');
+  const command = f.proposal.details.command;
+  await writeFile(scriptPath, command);
+  const p = { ...f.proposal, details: { ...f.proposal.details, scriptPath } };
+  assert.equal((await f.click(p)).status, 'accepted');
+  await f.runner.waitForRuns();
+  await writeFile(scriptPath, 'printf changed');
+  assert.equal((await f.click(p, 'run', { attempt: 1 })).decision.phase, 'script-changed');
+  assert.equal(f.decisions[p.callId].data.attempt, 2);
+  assert.equal((await f.click(p, 'run', { attempt: 2 })).status, 'settled');
+  assert.equal(f.specs.length, 1);
+});
+
+test('sampling continues beyond two minutes and only Stop on the current attempt aborts it', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let finish, text = 'early';
+  const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }), {
+    stdout: { readFrom: () => ({ text }) },
+  });
+  const p = f.proposal;
+  assert.deepEqual(f.runner.kind.verbs.stop, { global: true });
+  assert.equal((await f.click()).status, 'accepted');
+  for (let i = 0; i < 305; i++) t.mock.timers.tick(400);
+  text = 'still running past two minutes';
+  t.mock.timers.tick(400);
+  assert.equal(f.decisions[p.callId].data.liveOutput.stdout, text);
+  assert.equal(f.specs[0].signal.aborted, false);
+  f.policy.mode = 'read-only'; // writes must not gate stopping an existing process.
+  assert.equal((await f.click(p, 'stop', { attempt: 1 })).decision.phase, 'stopping');
+  assert.equal(f.decisions[p.callId].phase, 'stopping');
+  assert.equal(f.specs[0].signal.aborted, true);
+  finish({ exitCode: null, aborted: true, signal: 'SIGTERM', stdout: { text } });
+  await f.runner.waitForRuns();
+  assert.equal(f.decisions[p.callId].phase, 'interrupted');
+  assert.equal(f.decisions[p.callId].data.stdout, text);
+  assert.equal(f.specs.length, 1);
+});
+
+test('a host that drops cancellation, the no-deadline policy, or the narrow sandbox will not run', async t => {
+  const f = await fixture(t);
+  for (const replaced of [req => ({ ...req, signal: undefined }), req => ({ ...req, onExpiry: 'kill' }),
+    req => ({ ...req, sandboxPolicy: { ...req.sandboxPolicy, additionalWritableRoots: [f.root] } })]) {
+    f.ctx.shell.resolve = replaced;
+    assert.equal((await f.click()).reason, 'sandbox-unavailable');
+  }
+  assert.equal(f.specs.length, 0);
+});
+
+test('stopping during asynchronous shell preparation records interrupted, not an unavailable error', async t => {
+  const f = await fixture(t);
+  f.ctx.shell.execute = spec => new Promise((_, reject) => {
+    spec.signal.addEventListener('abort', () => reject(new Error('preparation aborted')), { once: true });
+  });
+  assert.equal((await f.click()).status, 'accepted');
+  assert.equal((await f.click(f.proposal, 'stop', { attempt: 1 })).decision.phase, 'stopping');
+  await f.runner.waitForRuns();
+  assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
 });

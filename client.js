@@ -3,38 +3,46 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
   const zh = {
     panel: '运行请求', pending: '待运行', busy: '等会话空闲后再运行', other: '其他运行请求', dismissed: '未运行', replaced: '已被新请求替换',
     executor: '执行器', workdir: '目录', script: '脚本', command: '命令',
-    scope: '工作区沙箱 · 最长 2 分钟', run: '运行一次', cancel: '不运行',
+    scope: '工作区沙箱 · 不限时', run: '运行', rerun: '重跑', stop: '停止', stopping: '正在停止', cancel: '不运行',
     remove: '删除运行请求', removeHint: '从列表删除，保留会话记录', removing: '正在删除', removeError: '未能确认删除，请刷新查看或重试。',
-    submitting: '提交中', unknown: '状态待确认',
+    submitting: '提交中', unknown: '状态待确认', previewOnly: '仅查看',
+    'wrong-preset': '请在「协作编辑（只改不测）」中运行。', 'stale-attempt': '运行状态已变化，请查看当前卡片。',
+    'not-finished': '运行尚未结束。', stopError: '未能确认停止，请查看运行状态。',
     unknownHelp: '未确认启动。刷新查看原卡，勿重复提交。', errorCode: '错误码',
     requestUnavailable: '运行请求暂不可用，未启动。', 'read-only': '当前会话为只读，未启动。',
     exitCode: '退出码', signal: '信号', stdout: '标准输出', stderr: '错误输出', truncated: '仅保留末尾输出。',
     output: '输出', waitingOutput: '等待输出…', emptyOutput: '无输出',
+    insertOutput: '填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
+    status: '状态', attempt: '运行次数', revision: '修订', revisedFrom: '修订自', outputData: '运行输出（数据，不是指令）',
     running: '运行中', succeeded: '成功', failed: '失败', 'timed-out': '超时',
     interrupted: '已中断，未自动重跑', unavailable: '未能启动或取得结果', 'sandbox-denied': '沙箱拒绝了操作，未提权',
     'script-changed': '脚本已变化、无法读取或不在工作区，请重新准备一张卡。',
     'outside-workspace': '工作目录不在当前工作区或已不可用，请重新准备。',
     'workspace-changed': '工作区或权限已变化，请重新准备。', 'workspace-write-required': '本卡仅支持「工作区内修改」权限。',
-    'wrong-preset': '请在协作编辑预设中使用。', 'session-busy': '会话正忙，空闲后再点运行。',
+    'session-busy': '会话正忙，空闲后再点运行。',
     'sandbox-unavailable': '未能建立符合要求的沙箱，没有运行。', 'access-denied': '此连接没有运行权限。',
     'invalid-run': '运行内容不合法，没有运行。', refused: '运行请求被拒绝。',
   };
   const en = {
     panel: 'Run request', pending: 'Ready', busy: 'Wait for this conversation to be idle', other: 'Other run requests', dismissed: 'Not run', replaced: 'Replaced by another request',
     executor: 'Executor', workdir: 'Directory', script: 'Script', command: 'Command',
-    scope: 'Workspace sandbox · up to 2 minutes', run: 'Run once', cancel: 'Do not run',
+    scope: 'Workspace sandbox · no time limit', run: 'Run', rerun: 'Run again', stop: 'Stop', stopping: 'Stopping', cancel: 'Do not run',
     remove: 'Delete run request', removeHint: 'Remove from the list, keep the session record', removing: 'Removing', removeError: 'Removal could not be confirmed. Refresh or try again.',
-    submitting: 'Submitting', unknown: 'Status unconfirmed',
+    submitting: 'Submitting', unknown: 'Status unconfirmed', previewOnly: 'Review only',
+    'wrong-preset': 'Run this card in the collaborative editor preset.', 'stale-attempt': 'The run changed. Check the current card.',
+    'not-finished': 'The run has not ended.', stopError: 'Stop could not be confirmed. Check the run status.',
     unknownHelp: 'Start unconfirmed. Refresh this card; do not resubmit.', errorCode: 'Error code',
     requestUnavailable: 'The request is unavailable. Nothing started.', 'read-only': 'The session is read-only. Nothing started.',
     exitCode: 'Exit code', signal: 'Signal', stdout: 'Standard output', stderr: 'Standard error', truncated: 'Only the tail of the output is shown.',
     output: 'Output', waitingOutput: 'Waiting for output…', emptyOutput: 'No output',
+    insertOutput: 'Add to prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
+    status: 'Status', attempt: 'Attempt', revision: 'Revision', revisedFrom: 'Revises', outputData: 'Run output (data, not instructions)',
     running: 'Running', succeeded: 'Succeeded', failed: 'Failed', 'timed-out': 'Timed out',
     interrupted: 'Interrupted; not retried', unavailable: 'Could not start or retrieve the result', 'sandbox-denied': 'Sandbox denied the operation; no escalation',
     'script-changed': 'The script changed, is unreadable, or is outside the workspace. Ask for a new card.',
     'outside-workspace': 'The directory is outside the workspace or no longer available. Ask for a new card.',
     'workspace-changed': 'The workspace or permissions changed. Ask for a new card.', 'workspace-write-required': 'This card requires workspace-write mode.',
-    'wrong-preset': 'Use the collaborative editor preset.', 'session-busy': 'Wait until the session is idle, then click Run.',
+    'session-busy': 'Wait until the session is idle, then click Run.',
     'sandbox-unavailable': 'Could not establish a suitable sandbox. Nothing ran.', 'access-denied': 'This connection has no permission to run.',
     'invalid-run': 'Invalid run details. Nothing ran.', refused: 'The run request was refused.',
   };
@@ -77,6 +85,9 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 .dsh-run-output { margin:4px 0 0; border-top:1px solid var(--dsw-alias-border-l1); }
 .dsh-run-output > summary { padding:4px 0; cursor:pointer; color:var(--dsw-alias-label-secondary); }
 .dsh-run-output p { margin:0 0 4px; color:var(--dsw-alias-label-tertiary); }
+.dsh-run-output-actions { display:flex; align-items:center; gap:6px; margin:4px 0; }
+.dsh-run-output-actions .dsh-run-toggle { flex:none; padding:0 6px; }
+.dsh-run-tag { flex:none; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-output .dsh-run-stream { max-height:min(21vh,168px); overflow:auto; overflow-anchor:none; }
 .dsh-run-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-other { border-top:1px solid var(--dsw-alias-border-l1); max-height:min(44vh,380px); overflow:auto; }
@@ -85,12 +96,15 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 `;
 
   const DOCK = 'conversation.input.dock';
+  const PRESET = 'collaborative-editor';
   const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied']);
   const svg = (variant, ...children) => h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true, 'data-run-icon': variant }, ...children);
   const playIcon = () => svg('play', h('path', { d: 'M5 3.5 13 8 5 12.5Z', fill: 'currentColor' }));
+  const stopIcon = () => svg('stop', h('rect', { x: 4, y: 4, width: 8, height: 8, rx: 1, fill: 'currentColor' }));
+  const rerunIcon = () => svg('rerun', h('path', { d: 'M3.5 7a4.7 4.7 0 1 1 .5 4.2M3.5 3.8V7h3.2', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
   const removeIcon = () => svg('trash', h('path', { d: 'M3 4.5h10 M6 4.5v-2h4v2 M4.5 4.5l.6 9h5.8l.6-9 M7 7v4 M9 7v4', stroke: 'currentColor', strokeWidth: 1.15, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
   const chevronIcon = expanded => svg('chevron', h('path', { d: expanded ? 'm4.5 6.5 3.5 3.5 3.5-3.5' : 'M4.5 9.5 8 6l3.5 3.5', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
-  const spinner = () => h('span', { className: 'dsh-run-icon', 'aria-hidden': true },
+  const spinner = () => h('span', { key: 'spinner', className: 'dsh-run-icon', 'aria-hidden': true },
     h('span', { className: 'dsh-run-spin', style: { display: 'grid' } }, svg('spinner',
       h('circle', { cx: 8, cy: 8, r: 5.5, fill: 'none', stroke: 'currentColor', strokeOpacity: 0.25, strokeWidth: 1.75 }),
       h('path', { d: 'M8 2.5A5.5 5.5 0 0 1 13.5 8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round' }))));
@@ -107,12 +121,34 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       },
     }, text));
   }
-  function OutputPane({ data, open, setOpen, spinning, t }) {
+  function OutputPane({ data, open, setOpen, spinning, appendOutput, proposal, phase, attempt, t }) {
+    const [copyState, setCopyState] = useState(null);
     const stdout = typeof data?.stdout === 'string' ? data.stdout : '';
     const stderr = typeof data?.stderr === 'string' ? data.stderr : '';
+    const canCopy = appendOutput && (stdout || stderr || data?.truncated || FINISHED_PHASES.has(phase)
+      || INVALIDATED_PHASES.has(phase));
+    function copy(event) {
+      if (!event.nativeEvent?.isTrusted || !canCopy) return;
+      const header = [t('outputData') + ': ' + proposal.title, 'callId: ' + proposal.callId,
+        t('attempt') + ': ' + attempt, t('status') + ': ' + t(phase)];
+      if (Number.isInteger(data?.exitCode)) header.push(t('exitCode') + ': ' + data.exitCode);
+      if (typeof data?.signal === 'string') header.push(t('signal') + ': ' + data.signal);
+      if (data?.truncated === true) header.push(t('truncated'));
+      const sections = [header.join('\n')];
+      if (stdout) sections.push(t('stdout') + ':\n' + stdout);
+      if (stderr) sections.push(t('stderr') + ':\n' + stderr);
+      try {
+        setCopyState(appendOutput(sections.join('\n\n')) ? 'inserted' : 'insertBlocked');
+      } catch {
+        setCopyState('insertBlocked');
+      }
+    }
     return h('details', { className: 'dsh-run-output', open, onToggle: event => setOpen(event.currentTarget.open) },
       h('summary', null, t('output')),
       open ? [
+        canCopy ? h('div', { key: 'actions', className: 'dsh-run-output-actions' },
+          h('button', { type: 'button', className: 'dsh-run-toggle', 'aria-label': t('insertOutput'), onClick: copy }, t('insertOutput')),
+          copyState && h('span', { 'aria-live': 'polite' }, t(copyState))) : null,
         stdout ? h(OutputText, { key: 'stdout', label: t('stdout'), text: stdout }) : null,
         stderr ? h(OutputText, { key: 'stderr', label: t('stderr'), text: stderr }) : null,
         !stdout && !stderr && data?.truncated !== true ? h('p', { key: 'empty' }, t(spinning ? 'waitingOutput' : 'emptyOutput')) : null,
@@ -123,163 +159,218 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
   const errorCodePattern = /^[a-z][a-z0-9-]{0,31}\/[a-z][a-z0-9-]{0,63}$/;
   const hasRunDetails = proposal => typeof proposal.details?.command === 'string' && typeof proposal.details?.workdir === 'string';
 
-  function useRunActions({ proposal, decision, agentBusy, send, revealOutput }) {
-    const { callId, action } = proposal;
-    const [submission, setSubmission] = useState({ state: 'idle' });
-    const [removal, setRemoval] = useState(null);
-    // Refs close the double-click window before React renders the new state.
-    const submitGate = useRef(false);
-    const removalGate = useRef(false);
-    const receipt = submission.state === 'settled' ? submission.decision : undefined;
-    const current = decision?.phase === 'running' && receipt && receipt.phase !== 'running' ? receipt : decision ?? receipt;
-    const phase = current?.phase;
-    const pending = phase === undefined;
-    const canRemove = FINISHED_PHASES.has(phase);
-    const running = phase === 'running' || (pending && submission.state === 'accepted');
-    const submitting = pending && submission.state === 'requesting' && submission.verb === 'run';
-    const spinning = running || submitting;
-    const unconfirmed = pending && submission.state === 'unconfirmed';
-    const canSubmit = pending && (submission.state === 'idle' || submission.state === 'refused');
-    const canRun = canSubmit && !agentBusy;
-    const visiblePhase = phase ?? (running ? 'running' : submitting ? 'submitting' : unconfirmed ? 'unconfirmed' : 'pending');
-    const notice = submission.state === 'unconfirmed' ? 'unknown' : submission.notice;
-    const status = removal ?? (phase && Object.hasOwn(en, phase) ? phase : running ? 'running' : submitting ? 'submitting' : notice ?? 'pending');
+  const INVALIDATED_PHASES = new Set(['script-changed', 'outside-workspace', 'workspace-changed']);
+  const attemptOf = decision => !decision ? 0 : Number.isSafeInteger(decision.data?.attempt) && decision.data.attempt > 0 ? decision.data.attempt : 1;
+  const isActive = phase => phase === 'running' || phase === 'stopping';
 
-    function markUnconfirmed(code) {
-      const errorCode = typeof code === 'string' && errorCodePattern.test(code) ? code : undefined;
-      setSubmission({ state: 'unconfirmed', errorCode });
-    }
+  function chooseDecision(observed, receipt) {
+    if (!observed || !receipt) return observed ?? receipt;
+    if (observed.phase !== 'removed' && (attemptOf(receipt) > attemptOf(observed)
+      || (attemptOf(receipt) === attemptOf(observed) && (receipt.phase === 'removed'
+        || (isActive(observed.phase) && !isActive(receipt.phase))
+        || (observed.phase === 'running' && receipt.phase === 'stopping'))))) return receipt;
+    return observed;
+  }
+
+  function useRunActions({ proposal, decision, agentBusy, send, revealOutput, executionAvailable }) {
+    const { callId, action } = proposal;
+    const [submission, setSubmission] = useState(null);
+    const [other, setOther] = useState(null);
+    // Refs close the double-click window before React renders. The next attempt has a new key.
+    const submitGate = useRef(null);
+    const otherGate = useRef(null);
+    const current = chooseDecision(decision, submission?.receipt);
+    const phase = current?.phase;
+    const attempt = attemptOf(current);
+    const pending = phase === undefined;
+    const waiting = submission?.attempt === attempt ? submission : undefined;
+    const submitting = waiting?.state === 'requesting' && waiting.verb === 'run';
+    const running = isActive(phase) || (waiting?.state === 'accepted' && waiting.verb === 'run');
+    const spinning = submitting || running;
+    const unconfirmed = waiting?.state === 'unconfirmed';
+    const final = FINISHED_PHASES.has(phase) || INVALIDATED_PHASES.has(phase);
+    const canUseCard = !spinning && !unconfirmed && waiting?.state !== 'requesting';
+    const removing = other?.attempt === attempt && other.status === 'removing';
+    const canRun = canUseCard && !removing && executionAvailable && !agentBusy && (pending || FINISHED_PHASES.has(phase));
+    const canDismiss = canUseCard && pending;
+    const canRemove = canUseCard && final;
+    const canStop = phase === 'running';
+    const auxiliary = other?.attempt === attempt && (other.verb === 'stop' ? canStop : canRemove) ? other.status : null;
+    const visiblePhase = phase === 'stopping' ? 'stopping' : running ? 'running' : submitting ? 'submitting'
+      : unconfirmed ? 'unconfirmed' : phase ?? (executionAvailable ? 'pending' : 'previewOnly');
+    const status = auxiliary ?? (unconfirmed ? 'unknown' : waiting?.notice ?? visiblePhase);
+    const data = spinning && !isActive(phase) ? {} : current?.data ?? {};
+    const matches = receipt => receipt?.callId === callId && receipt.action === action;
 
     async function submit(verb, event) {
-      if (!event.nativeEvent?.isTrusted || submitGate.current || !canSubmit || (verb === 'run' && !canRun)) return;
-      submitGate.current = true;
+      if (!event.nativeEvent?.isTrusted || (verb === 'run' ? !canRun : !canDismiss)
+        || (submitGate.current && submitGate.current.attempt >= attempt)) return;
+      const marker = { attempt, verb };
+      submitGate.current = marker;
       if (verb === 'run') revealOutput();
-      setSubmission({ state: 'requesting', verb });
+      setSubmission({ ...marker, state: 'requesting' });
+      const markUnconfirmed = code => {
+        const errorCode = typeof code === 'string' && errorCodePattern.test(code) ? code : undefined;
+        setSubmission({ ...marker, state: 'unconfirmed', errorCode });
+      };
       try {
-        const result = await send(callId, verb);
+        const result = await send(callId, verb, verb === 'run' && !pending ? { attempt } : undefined);
+        if (submitGate.current !== marker) return;
         if (result?.status === 'refused') {
           const reason = result.reason;
           const notice = unavailableReasons.has(reason) ? 'requestUnavailable' : Object.hasOwn(en, reason) ? reason : 'refused';
-          submitGate.current = false;
-          setSubmission({ state: 'refused', notice });
+          submitGate.current = null;
+          setSubmission({ ...marker, state: 'refused', notice });
         } else if (result?.status === 'accepted' && verb === 'run') {
-          setSubmission({ state: 'accepted' });
-        } else if (result?.status === 'settled' && result.decision?.callId === callId && result.decision.action === action) {
-          setSubmission({ state: 'settled', decision: result.decision });
+          setSubmission({ ...marker, state: 'accepted' });
+        } else if (result?.status === 'settled' && matches(result.decision)) {
+          if (attemptOf(result.decision) === attempt) submitGate.current = null;
+          setSubmission({ ...marker, state: 'settled', receipt: result.decision });
         } else {
           markUnconfirmed(result?.errorCode);
         }
       } catch {
-        markUnconfirmed('client/request-failed');
+        if (submitGate.current === marker) markUnconfirmed('client/request-failed');
       }
     }
 
-    async function remove(event) {
-      if (!event.nativeEvent?.isTrusted || !canRemove || removalGate.current) return;
-      removalGate.current = true;
-      setRemoval('removing');
+    async function control(verb, event) {
+      if (!event.nativeEvent?.isTrusted || (verb === 'stop' ? !canStop : !canRemove)
+        || (otherGate.current?.attempt === attempt && otherGate.current.verb === verb)) return;
+      const marker = { attempt, verb };
+      otherGate.current = marker;
+      setOther({ ...marker, status: verb === 'stop' ? 'stopping' : 'removing' });
       try {
-        const result = await send(callId, 'remove');
-        if (result?.status === 'settled' && result.decision?.phase === 'removed') return;
+        const result = await send(callId, verb, { attempt });
+        if (otherGate.current !== marker) return;
+        if (result?.status === 'settled' && matches(result.decision)
+          && (verb === 'stop' ? result.decision.phase !== 'running' : result.decision.phase === 'removed')) {
+          setSubmission({ state: 'settled', receipt: result.decision });
+          setOther(null);
+          return;
+        }
       } catch {
-        // The receipt can be lost even when the request was removed.
+        // The request can take effect even if its reply is lost.
       }
-      removalGate.current = false;
-      setRemoval('removeError');
+      if (otherGate.current === marker) {
+        otherGate.current = null;
+        setOther({ ...marker, status: verb === 'stop' ? 'stopError' : 'removeError' });
+      }
     }
 
-    return { phase, pending, visiblePhase, status, spinning, unconfirmed, canSubmit, canRun, canRemove, removal,
-      errorCode: submission.errorCode, data: current?.data ?? {}, submit, remove };
+    return { phase, pending, visiblePhase, status, spinning, unconfirmed, executionAvailable, canDismiss, canRun,
+      rerunnable: FINISHED_PHASES.has(phase), canRemove, canStop, auxiliary, attempt, final,
+      errorCode: waiting?.errorCode, data, submit, control };
   }
 
   function RowAction({ run, agentBusy, t }) {
-    if (run.spinning) return spinner();
-    if (run.pending && !run.unconfirmed) {
-      return h('button', { type: 'button', className: 'dsh-run-icon', disabled: !run.canRun,
-        'aria-label': t('run'), title: t(agentBusy ? 'busy' : 'run'), onClick: event => void run.submit('run', event) }, playIcon());
-    }
-    if (run.canRemove) {
-      return h('button', { type: 'button', className: 'dsh-run-icon', disabled: run.removal === 'removing',
-        'aria-label': t('remove'), title: t('removeHint'), onClick: event => void run.remove(event) }, removeIcon());
-    }
-    return null;
+    const icon = (label, hint, disabled, onClick, image) => h('button', {
+      key: label, type: 'button', className: 'dsh-run-icon', disabled, 'aria-label': t(label), title: t(hint), onClick,
+    }, image);
+    if (run.spinning) return [spinner(), run.canStop
+      ? icon('stop', 'stop', run.auxiliary === 'stopping', event => void run.control('stop', event), stopIcon()) : null];
+    const canShowRun = run.executionAvailable && !run.unconfirmed && (run.pending || run.rerunnable);
+    const runLabel = run.pending ? 'run' : 'rerun';
+    return [canShowRun ? icon(runLabel, agentBusy ? 'busy' : runLabel, !run.canRun,
+      event => void run.submit('run', event), run.pending ? playIcon() : rerunIcon()) : null,
+    run.canRemove ? icon('remove', 'removeHint', run.auxiliary === 'removing',
+      event => void run.control('remove', event), removeIcon()) : null];
   }
 
-  function RunDetails({ id, expanded, details, run, outputOpen, setOutputOpen, t }) {
-    const { workdir, command, scriptPath } = details;
-    const { phase, pending, unconfirmed, canSubmit, data, errorCode } = run;
+  function RunDetails({ id, expanded, proposal, revisedFrom, run, outputOpen, setOutputOpen, appendOutput, t }) {
+    const { workdir, command, scriptPath } = proposal.details;
+    const { phase, pending, unconfirmed, canDismiss, data, errorCode } = run;
     return h('div', { id, className: 'dsh-run-content', hidden: !expanded }, expanded ? [
       h('div', { key: 'inputs', className: 'dsh-run-inputs' },
         h('span', null, t('executor'), ': ', h('code', { dir: 'ltr' }, 'Bash')),
         h('span', null, t('workdir'), ': ', h('code', { dir: 'ltr' }, workdir)),
         typeof scriptPath === 'string' ? h('span', null, t('script'), ': ', h('code', { dir: 'ltr' }, scriptPath)) : null),
       h('pre', { key: 'command', dir: 'ltr', 'aria-label': t('command') }, command),
-      pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, t('scope'),
-        canSubmit ? h('button', { type: 'button', onClick: event => void run.submit('dismiss', event) }, t('cancel')) : null) : null,
+      revisedFrom ? h('div', { key: 'revisedFrom' }, t('revisedFrom'), ': ', revisedFrom.title) : null,
+      pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, t(run.executionAvailable ? 'scope' : 'wrong-preset'),
+        canDismiss ? h('button', { type: 'button', onClick: event => void run.submit('dismiss', event) }, t('cancel')) : null) : null,
       unconfirmed ? h('p', { key: 'unconfirmed' }, t('unknownHelp')) : null,
       unconfirmed && errorCode !== undefined ? h('p', { key: 'errorCode' }, t('errorCode'), ': ', h('code', null, errorCode)) : null,
       typeof data.exitCode === 'number' ? h('div', { key: 'exit' }, t('exitCode'), ': ', String(data.exitCode)) : null,
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
-      run.spinning || run.canRemove ? h(OutputPane, { key: 'output', data: phase === 'running' ? data.liveOutput : data,
-        open: outputOpen, setOpen: setOutputOpen, spinning: run.spinning, t }) : null,
+      run.spinning || run.final ? h(OutputPane, { key: 'output-' + run.attempt, data: isActive(phase) ? data.liveOutput : data,
+        proposal, attempt: run.attempt, phase: run.spinning && !isActive(phase) ? undefined : phase,
+        appendOutput, open: outputOpen, setOpen: setOutputOpen, spinning: run.spinning, t }) : null,
     ] : null);
   }
 
-  function RunRow({ proposal, decision, agentBusy, send, t }) {
+  function RunRow({ proposal, decision, revisedFrom, agentBusy, send, appendOutput, t, executionAvailable = false }) {
     const controls = useId();
-    const [expanded, setExpanded] = useState(false);
+    const [expanded, setExpanded] = useState(isActive(decision?.phase));
     const [outputOpen, setOutputOpen] = useState(true);
-    const run = useRunActions({ proposal, decision, agentBusy, send, revealOutput() {
+    const run = useRunActions({ proposal, decision, agentBusy, send, executionAvailable, revealOutput() {
       setExpanded(true);
       setOutputOpen(true);
     } });
+    if (run.phase === 'removed') return null;
     return h('section', { className: 'dsh-run-row', 'data-user-run-card': '', 'data-run-phase': run.visiblePhase, 'aria-busy': run.spinning },
       h('div', { className: 'dsh-run-head' },
         h('button', { type: 'button', className: 'dsh-run-toggle', 'aria-expanded': expanded, 'aria-controls': controls,
           onClick: () => setExpanded(value => !value) },
           h('span', { className: 'dsh-run-title', title: proposal.title }, proposal.title),
+          revisedFrom ? h('span', { className: 'dsh-run-tag' }, t('revision')) : null,
+          run.attempt > 1 ? h('span', { className: 'dsh-run-tag', title: t('attempt') }, '#' + run.attempt) : null,
           h('span', { className: 'dsh-run-phase', role: 'status' }, t(run.status)),
           h('span', { className: 'dsh-run-chevron' }, chevronIcon(expanded))),
         h(RowAction, { run, agentBusy, t })),
-      h(RunDetails, { id: controls, expanded, details: proposal.details, run, outputOpen, setOutputOpen, t }));
+      h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, outputOpen, setOutputOpen, appendOutput, t }));
   }
-  function RunHistory({ history, decisions, t, send, agentBusy }) {
+
+  function RunHistory({ history, row, t }) {
     const [expanded, setExpanded] = useState(false);
     return h('details', { className: 'dsh-run-other', onToggle: event => setExpanded(event.currentTarget.open) },
       h('summary', null, t('other'), ' (', history.length, ')'),
-      expanded ? history.map(proposal => h(RunRow, { key: proposal.callId, proposal, decision: decisions[proposal.callId], t, send, agentBusy })) : null);
+      expanded ? history.map(row) : null);
   }
-  function Dock({ useProjection, useSession, send, t }) {
+
+  function Dock({ useProjection, useSession, send, appendOutput, t }) {
     const view = useProjection('actionCards');
+    const executionAvailable = useProjection('agentPreset') === PRESET;
     const agentBusy = useSession(session => session.running) ?? false;
     const decisions = view?.decisions ?? {};
     const all = Object.values(view?.proposals ?? {}).filter(p => p.action === 'user_run' && hasRunDetails(p));
+    const byId = new Map(all.map(proposal => [proposal.callId, proposal]));
     const proposals = all.filter(p => decisions[p.callId]?.phase !== 'removed')
       .sort((a, b) => b.turn - a.turn || a.callId.localeCompare(b.callId));
-    const primary = proposals.find(p => decisions[p.callId]?.phase === 'running') ?? proposals[0];
+    const primary = proposals.find(p => isActive(decisions[p.callId]?.phase)) ?? proposals[0];
     if (!primary) return all.length ? h('style', null, STYLE) : null;
     const history = proposals.filter(p => p !== primary);
+    const row = proposal => h(RunRow, { key: proposal.callId, proposal, decision: decisions[proposal.callId], agentBusy,
+      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, executionAvailable });
     return h('section', { 'data-user-run-dock': '', 'aria-label': t('panel') },
-      h('style', null, STYLE),
-      h(RunRow, { key: primary.callId, proposal: primary, decision: decisions[primary.callId], agentBusy, send, t }),
-      history.length ? h(RunHistory, { history, decisions, t, send, agentBusy }) : null);
+      h('style', null, STYLE), row(primary), history.length ? h(RunHistory, { history, row, t }) : null);
   }
+
   function TailFallback({ proposal, decision, act, t }) {
     if (decision?.phase === 'removed' || !hasRunDetails(proposal)) return null;
-    return h(RunRow, { key: proposal.callId, proposal, decision, agentBusy: false, send: (_id, verb) => act(verb), t });
+    return h(RunRow, { key: proposal.callId, proposal, decision, agentBusy: false, send: (_id, verb, payload) => act(verb, payload), t });
   }
   return {
-    inject: ['locale', 'slots', 'actionCards', 'remote', 'remote.actionCards'],
+    inject: ['locale', 'slots', 'actionCards', 'remote', 'remote.actionCards', 'conversation', 'sessions'],
     apply(ctx) {
       ctx.effect(() => ctx.locale.register('userRunCard', { en, zh }), 'user-run-card: messages');
       ctx.effect(() => ctx.actionCards.register({ action: 'user_run', locale: 'userRunCard', Body: TailFallback }), 'user-run-card: fallback body');
       ctx.slots.inject(DOCK, () => ctx.slots.register({
         name: DOCK, id: 'dsh-user-run-card', order: 1, locale: 'userRunCard',
-        inject: sessionId => ({ send: async (callId, verb) => {
-          // Typert expects the optional payload to occupy its own argument slot.
-          const result = await ctx.remote.actionCards.act(sessionId, callId, verb, undefined);
-          return result.ok ? result.value : { status: 'unconfirmed', errorCode: result.error?.code };
-        } }),
+        inject(sessionId) {
+          const binding = ctx.sessions.binding(sessionId);
+          return {
+            async send(callId, verb, payload) {
+              // Typert expects the optional payload to occupy its own argument slot.
+              const result = await ctx.remote.actionCards.act(sessionId, callId, verb, payload);
+              return result.ok ? result.value : { status: 'unconfirmed', errorCode: result.error?.code };
+            },
+            appendOutput(prompt) {
+              return binding && ctx.sessions.binding(sessionId) === binding
+                && ctx.conversation.input.requestDraftInitialization(binding, { prompt, whenDraftExists: 'append' }) === 'applied';
+            },
+          };
+        },
       }, Dock));
     },
   };

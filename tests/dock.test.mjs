@@ -4,9 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { ACTION } from '../src/runner.mjs';
 
-async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } })) {
+async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } }), executionAvailable = true) {
   let plugin, dock, descriptor, hook = 0;
-  const values = [], calls = [], layoutEffects = [];
+  const values = [], calls = [], layoutEffects = [], appended = [];
+  const binding = { sessionId: 'session' };
+  let currentBinding = binding, draft = 'existing draft', draftResult = 'applied';
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
   const react = {
     createElement: h, useId: () => 'script-panel',
@@ -23,12 +25,19 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
   });
   const services = {
     effect: fn => fn(), locale: { register() {} }, actionCards: { register() {} },
+    sessions: { binding: id => id === 'session' ? currentBinding : undefined },
+    conversation: { input: { requestDraftInitialization(target, options) {
+      assert.equal(target, binding);
+      assert.equal(options.whenDraftExists, 'append');
+      appended.push(options.prompt);
+      if (draftResult === 'applied') draft += '\n\n' + options.prompt;
+      return draftResult;
+    } } },
     slots: { inject(slot, fn) { assert.equal(slot, 'conversation.input.dock'); fn(); }, register(registration, component) { descriptor = registration; dock = component; } },
     remote: { actionCards: { async act(...args) {
       // The Typert gateway checks the positional count even for optional payloads.
       assert.equal(args.length, 4, 'actionCards/act expects four positional arguments');
-      assert.equal(args[3], undefined);
-      calls.push(args);
+      calls.push(args.map(value => typeof value === 'object' && value !== null ? JSON.parse(JSON.stringify(value)) : value));
       return reply(...args);
     } } },
   };
@@ -41,17 +50,23 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
   const proposal = { action: ACTION, title: 'Review command', turn: 1, callId: 'card-1', details: { command: 'printf hello\nprintf world\n', workdir: '/workspace' } };
   const view = { proposals: { 'card-1': proposal }, decisions: {} };
   const walk = node => {
+    if (Array.isArray(node)) return node.flatMap(walk);
     if (!node || typeof node !== 'object') return [];
     if (typeof node.type === 'function') return walk(node.type(node.props));
     return [node, ...node.children.flatMap(walk)];
   };
+  const bound = descriptor.inject('session');
   const render = (busy = false, next = view) => {
     hook = 0;
     layoutEffects.length = 0;
-    return walk(dock({ ...descriptor.inject('session'), useProjection: key => { assert.equal(key, 'actionCards'); return next; },
-      t: key => key, useSession: select => select({ running: busy }) }));
+    return walk(dock({ ...bound, useProjection: key => {
+      if (key === 'agentPreset') return executionAvailable ? 'collaborative-editor' : 'standard';
+      assert.equal(key, 'actionCards');
+      return next;
+    }, t: key => key, useSession: select => select({ running: busy }) }));
   };
-  return { descriptor, calls, render, proposal, view, layoutEffects };
+  return { descriptor, calls, render, proposal, view, layoutEffects, appended, getDraft: () => draft,
+    lockDraft: () => { draftResult = 'blocked'; }, replaceBinding: () => { currentBinding = { sessionId: 'session' }; } };
 }
 const by = (nodes, attr, value) => nodes.find(node => node.props[attr] === value);
 
@@ -116,7 +131,7 @@ test('delete icon is shown only for finished runs and removed cards stay out of 
   assert.deepEqual(f.calls, []);
   remove.props.onClick({ nativeEvent: { isTrusted: true } });
   remove.props.onClick({ nativeEvent: { isTrusted: true } });
-  assert.deepEqual(f.calls, [['session', 'card-1', 'remove', undefined]]);
+  assert.deepEqual(f.calls, [['session', 'card-1', 'remove', { attempt: 1 }]]);
   f.view.decisions['card-1'] = { phase: 'removed' };
   assert.equal(by(f.render(), 'data-user-run-dock', ''), undefined);
   assert.equal(by(f.render(), 'aria-label', 'run'), undefined);
@@ -283,4 +298,108 @@ test('output follows the end only while the viewer is near the bottom', async ()
   log('first\nsecond\nthird');
   f.layoutEffects[0]();
   assert.equal(area.scrollTop, 400);
+});
+
+test('outside the collaborative editor the card displays without execution controls', async () => {
+  const f = await dockFixture(undefined, false);
+  const collapsed = f.render();
+  assert.equal(by(collapsed, 'role', 'status').children[0], 'previewOnly');
+  assert.equal(by(collapsed, 'aria-label', 'run'), undefined);
+  by(collapsed, 'aria-expanded', false).props.onClick();
+  const expanded = f.render();
+  assert.equal(by(expanded, 'aria-label', 'command').children[0], f.proposal.details.command);
+  assert.ok(expanded.some(n => n.children.includes('wrong-preset')));
+  assert.equal(f.calls.length, 0);
+  f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'previous output\n' } };
+  assert.equal(by(f.render(), 'aria-label', 'stdout').children[0], 'previous output\n');
+});
+
+test('copy adds stdout, stderr and the exact run reference to the same draft without sending', async () => {
+  const f = await dockFixture();
+  f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 2, exitCode: 1, stdout: 'build\n', stderr: 'error\n', truncated: true } };
+  by(f.render(), 'aria-expanded', false).props.onClick();
+  const copy = by(f.render(), 'aria-label', 'insertOutput');
+  assert.equal(copy.props.type, 'button');
+  copy.props.onClick({ nativeEvent: { isTrusted: false } });
+  assert.equal(f.getDraft(), 'existing draft');
+  copy.props.onClick({ nativeEvent: { isTrusted: true } });
+  assert.equal(f.appended.length, 1);
+  assert.match(f.getDraft(), /^existing draft\n\noutputData: Review command/u);
+  assert.match(f.getDraft(), /callId: card-1\nattempt: 2\nstatus: failed\nexitCode: 1/u);
+  assert.match(f.getDraft(), /stdout:\nbuild/u);
+  assert.match(f.getDraft(), /stderr:\nerror/u);
+  assert.match(f.getDraft(), /truncated/u);
+  assert.ok(f.render().some(node => node.children.includes('inserted')));
+  assert.deepEqual(f.calls, []);
+});
+
+test('a blocked draft or a stale session binding never replaces or submits text', async () => {
+  const f = await dockFixture();
+  f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'done' } };
+  by(f.render(), 'aria-expanded', false).props.onClick();
+  f.lockDraft();
+  const click = () => by(f.render(), 'aria-label', 'insertOutput').props.onClick({ nativeEvent: { isTrusted: true } });
+  click();
+  assert.ok(f.render().some(node => node.children.includes('insertBlocked')));
+  assert.equal(f.appended.length, 1);
+  f.replaceBinding();
+  click();
+  assert.equal(f.appended.length, 1);
+  assert.equal(f.getDraft(), 'existing draft');
+  assert.deepEqual(f.calls, []);
+});
+
+test('rerun and stop use the projected attempt, keep the spinner through acknowledgements, and do not show stale output', async () => {
+  const f = await dockFixture((_session, callId, verb, payload) => ({ ok: true, value: verb === 'stop'
+    ? { status: 'settled', decision: { callId, action: ACTION, phase: 'stopping', data: { attempt: payload.attempt, liveOutput: { stdout: 'next' } } } }
+    : { status: 'accepted' } }));
+  f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 1, exitCode: 1, stdout: 'previous' } };
+  assert.equal(by(f.render(true), 'aria-label', 'rerun').props.disabled, true);
+  const rerun = by(f.render(), 'aria-label', 'rerun');
+  const trusted = { nativeEvent: { isTrusted: true } };
+  rerun.props.onClick(trusted);
+  rerun.props.onClick(trusted);
+  assert.deepEqual(f.calls, [['session', 'card-1', 'run', { attempt: 1 }]]);
+  const submitting = f.render();
+  assert.equal(by(submitting, 'role', 'status').children[0], 'submitting');
+  assert.equal(by(submitting, 'aria-label', 'insertOutput'), undefined);
+  assert.equal(by(submitting, 'aria-label', 'stdout'), undefined);
+  await new Promise(setImmediate);
+  assert.equal(by(f.render(), 'role', 'status').children[0], 'running');
+  f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 2, liveOutput: { stdout: 'next' } } };
+  const running = f.render();
+  assert.ok(running.some(node => node.children.includes('#2')));
+  assert.equal(by(running, 'aria-label', 'stdout').children[0], 'next');
+  const stop = by(running, 'aria-label', 'stop');
+  stop.props.onClick({ nativeEvent: { isTrusted: false } });
+  stop.props.onClick(trusted);
+  stop.props.onClick(trusted);
+  assert.deepEqual(f.calls.at(-1), ['session', 'card-1', 'stop', { attempt: 2 }]);
+  assert.equal(f.calls.length, 2);
+  assert.equal(by(f.render(), 'role', 'status').children[0], 'stopping');
+  assert.ok(by(f.render(), 'data-run-icon', 'spinner'));
+  await new Promise(setImmediate);
+  assert.equal(by(f.render(), 'data-run-phase', 'stopping').props['aria-busy'], true);
+  assert.equal(by(f.render(), 'aria-label', 'stop'), undefined);
+  f.view.decisions['card-1'] = { phase: 'interrupted', data: { attempt: 2, stdout: 'next' } };
+  const stopped = f.render();
+  assert.equal(by(stopped, 'role', 'status').children[0], 'interrupted');
+  assert.ok(by(stopped, 'aria-label', 'rerun'));
+  assert.equal(by(stopped, 'aria-label', 'stop'), undefined);
+});
+
+test('a revision shows its original title and its own separate, unapproved command', async () => {
+  const f = await dockFixture();
+  f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 1, exitCode: 1, stdout: 'previous' } };
+  f.view.proposals['card-2'] = { ...f.proposal, title: 'Fixed command', callId: 'card-2', turn: 2,
+    details: { ...f.proposal.details, command: 'printf fixed', revises: 'card-1' } };
+  const nodes = f.render();
+  assert.ok(nodes.some(node => node.children.includes('revision')));
+  assert.ok(nodes.some(node => node.type === 'summary' && node.children.includes('other')));
+  by(nodes, 'aria-expanded', false).props.onClick();
+  const expanded = f.render();
+  assert.ok(expanded.some(node => node.children.includes('revisedFrom') && node.children.includes(f.proposal.title)));
+  assert.equal(by(expanded, 'aria-label', 'command').children[0], 'printf fixed');
+  assert.ok(by(expanded, 'aria-label', 'run'));
+  assert.deepEqual(f.calls, []);
 });
