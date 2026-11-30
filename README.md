@@ -15,6 +15,8 @@ DeepSeek Harness「协作编辑（只改不测）」的 Bash 运行卡。Agent �
 
 ## 发布（维护者）
 
-登录 npm 后，在源码目录的终端运行 `npm run release`。脚本会选下一个补丁版本（或复用本地尚未发布的版本）、跑测试、直接发到 `latest` 并核对下载；不生成本地安装包、不提交 Git。npm 要求双重验证时，按终端提示打开网页并亲自确认。
+直接推送 `main`。GitHub 的 [Publish npm package](https://github.com/yikox/dsh-user-run-card/actions/workflows/publish.yml) 会跑测试和打包检查，发布下一个补丁版本到 npm 的 `latest`，再核对公开下载。不用开 PR，也不生成本地安装包或回写版本提交。较旧的运行和已发布的提交会跳过。
 
-只检查用 `npm run release -- --dry-run`。如果上传后还未确认可下载，不要重跑发布，先用 `npm run release -- --verify <版本号>` 续查。
+首次使用，在 [npm 包设置](https://www.npmjs.com/package/dsh-user-run-card/access) 中添加 [GitHub Actions 可信发布者](https://docs.npmjs.com/trusted-publishers/#configuring-trusted-publishing)：用户 `yikox`，仓库 `dsh-user-run-card`，工作流 `publish.yml`，不填环境，并允许直接 `npm publish`。绑定后可在 Actions 手动运行一次验证，也可等下一次推送。
+
+本地只检查用 `npm run release -- --dry-run`。如果上传已成功但下载尚未确认，用 `npm run release -- --verify <版本号>` 续查，不要手动重新发布。

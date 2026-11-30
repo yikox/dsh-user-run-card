@@ -7,11 +7,12 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const packageName = 'dsh-user-run-card';
+const repository = 'yikox/dsh-user-run-card';
 const registry = 'https://registry.npmjs.org/';
 const registryFlag = '--registry=' + registry;
 const manifestPath = new URL('../package.json', import.meta.url);
-const usage = 'npm run release | npm run release -- --dry-run | npm run release -- --verify [版本号]';
-const verificationTime = 4 * 60 * 1000;
+const usage = 'npm run release | npm run release -- --dry-run | npm run release -- --verify [版本号] | npm run release -- --ci（仅 GitHub Actions）';
+const verificationTime = 10 * 60 * 1000;
 
 function versionParts(version) {
   if (typeof version !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(version)) {
@@ -83,9 +84,9 @@ function checkArchive(version) {
   return pack.integrity;
 }
 
-async function verify(version, expectedIntegrity) {
+async function verify(version, expectedIntegrity, expectedHead) {
   const deadline = Date.now() + verificationTime;
-  console.log('核对 npm 上的 ' + version + '（同步最多等待 4 分钟）…');
+  console.log('核对 npm 上的 ' + version + '（同步最多等待 10 分钟）…');
   while (Date.now() < deadline) {
     const [tag, info] = await Promise.all([latest(), versionInfo(version)]);
     if (compare(tag, version) > 0) throw new Error('latest 已是 ' + tag + '，不会修改标签。');
@@ -93,7 +94,7 @@ async function verify(version, expectedIntegrity) {
       const tarball = packageName + '/-/' + packageName + '-' + version + '.tgz';
       const digest = info.dist?.integrity;
       if (info.name !== packageName || info.version !== version || info.dist?.tarball !== registry + tarball
-        || typeof digest !== 'string' || !digest.startsWith('sha512-') || (expectedIntegrity && digest !== expectedIntegrity)) {
+        || (expectedHead && info.gitHead !== expectedHead) || typeof digest !== 'string' || !digest.startsWith('sha512-') || (expectedIntegrity && digest !== expectedIntegrity)) {
         throw new Error('公开包元数据和预期不符，请检查 npm，勿重复发布。');
       }
       const archive = await request(tarball, true);
@@ -111,8 +112,39 @@ async function verify(version, expectedIntegrity) {
   throw new Error('在等待时限内未确认 latest 和公开下载。');
 }
 
+function workflowHead() {
+  const { GITHUB_ACTIONS, GITHUB_REPOSITORY, GITHUB_REF, GITHUB_SHA, GITHUB_EVENT_NAME,
+    ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN } = process.env;
+  if (GITHUB_ACTIONS !== 'true' || GITHUB_REPOSITORY !== repository || GITHUB_REF !== 'refs/heads/main'
+    || !['push', 'workflow_dispatch'].includes(GITHUB_EVENT_NAME) || !/^[a-f0-9]{40}$/u.test(GITHUB_SHA ?? '')
+    || !ACTIONS_ID_TOKEN_REQUEST_URL || !ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+    throw new Error('自动发布只允许原仓库 main 的 GitHub Actions 可信发布任务。');
+  }
+  if (compare(npm(['--version'], true).trim(), '11.5.1') < 0) throw new Error('可信发布需要 npm 11.5.1 或更高。');
+  return GITHUB_SHA;
+}
+
+async function stillMain(head) {
+  const url = 'https://api.github.com/repos/' + repository + '/git/ref/heads/main?release=' + Date.now();
+  const response = await fetch(url, { signal: AbortSignal.timeout(15000), headers: { 'cache-control': 'no-cache' } });
+  if (!response.ok) throw new Error('无法核对 GitHub main 的提交（HTTP ' + response.status + '）。');
+  const ref = await response.json();
+  if (ref.ref !== 'refs/heads/main' || !/^[a-f0-9]{40}$/u.test(ref.object?.sha ?? '')) {
+    throw new Error('GitHub main 的提交格式不正确。');
+  }
+  if (ref.object.sha === head) return true;
+  console.log('此提交不是当前 main，跳过发布。');
+  return false;
+}
+
+async function alreadyPublished(head) {
+  const { versions } = await (await request(packageName)).json();
+  if (!versions || typeof versions !== 'object') throw new Error('npm 未返回已发布的版本列表。');
+  return Object.values(versions).find(info => info.gitHead === head);
+}
+
 async function main([mode, specified, ...rest]) {
-  if ((mode !== undefined && !['--help', '--dry-run', '--verify'].includes(mode))
+  if ((mode !== undefined && !['--help', '--dry-run', '--verify', '--ci'].includes(mode))
     || (specified !== undefined && mode !== '--verify') || rest.length) throw new Error('用法：' + usage);
   if (mode === '--help') { console.log(usage); return; }
 
@@ -127,34 +159,48 @@ async function main([mode, specified, ...rest]) {
     return;
   }
   const dry = mode === '--dry-run';
-  if (!dry && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+  const ci = mode === '--ci';
+  if (!dry && !ci && (!process.stdin.isTTY || !process.stdout.isTTY)) {
     throw new Error('请在真实终端运行 npm run release，npm 双重验证需要交互。');
+  }
+  const head = ci ? workflowHead() : undefined;
+  if (head) {
+    if (!await stillMain(head)) return;
+    const existing = await alreadyPublished(head);
+    if (existing) {
+      console.log('此提交已发布为 ' + packageName + '@' + existing.version + '，不重复发布。');
+      if (existing.version === await latest()) await verify(existing.version, existing.dist?.integrity, head);
+      return;
+    }
   }
   const tag = await latest();
   const order = compare(manifest.version, tag);
-  if (order < 0) throw new Error('本地版本 ' + manifest.version + ' 落后于 latest ' + tag + '，请先同步源码。');
-  const target = order === 0 ? nextPatch(tag) : manifest.version;
+  if (!ci && !dry && order < 0) throw new Error('本地版本 ' + manifest.version + ' 落后于 latest ' + tag + '，请改用 main 自动发布。');
+  const target = order <= 0 ? nextPatch(tag) : manifest.version;
   const verifyCommand = 'npm run release -- --verify ' + target;
   if (await versionInfo(target)) throw new Error(target + ' 已在 npm 上；请先运行 ' + verifyCommand + '。');
 
   console.log((dry ? '试运行：' : '准备发布：') + packageName + '@' + target + ' → latest');
-  npm(['test']);
+  // The workflow runs tests in a separate job without publishing credentials.
+  if (!ci) npm(['test']);
   if (await readFile(manifestPath, 'utf8') !== before) throw new Error('测试期间清单被修改，已停止发布。');
   if (dry) {
     checkArchive(manifest.version);
     console.log('预检通过。没有改版本、发布或生成本地安装包。');
     return;
   }
-  npm(['whoami', registryFlag]);
+  // Trusted publishing only exchanges the short-lived OIDC grant on npm publish, not on whoami.
+  if (!ci) npm(['whoami', registryFlag]);
   if (target !== manifest.version) npm(['version', target, '--no-git-tag-version', '--ignore-scripts']);
   const integrity = checkArchive(target);
   if (compare(await latest(), target) >= 0 || await versionInfo(target)) {
     throw new Error('发布前 npm 版本发生变化；请运行 ' + verifyCommand + '。');
   }
 
+  if (head && !await stillMain(head)) return;
   try {
     npm(['publish', '.', '--tag', 'latest', '--access', 'public', registryFlag, '--ignore-scripts']);
-    await verify(target, integrity);
+    await verify(target, integrity, head);
   } catch (error) {
     throw new Error(error.message + '\n已保留本地版本 ' + target + '。不要直接重跑发布；先运行 ' + verifyCommand + '。');
   }
