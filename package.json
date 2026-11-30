@@ -1,6 +1,6 @@
 {
   "name": "dsh-user-run-card",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "DeepSeek Harness 协作编辑预设的运行请求卡",
   "type": "module",
   "engines": {
@@ -50,6 +50,7 @@
     "url": "https://github.com/yikox/dsh-user-run-card/issues"
   },
   "dependencies": {
+    "@xterm/headless": "6.0.0",
     "zod": "4.6.6"
   }
 }

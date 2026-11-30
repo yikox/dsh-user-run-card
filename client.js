@@ -13,6 +13,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     exitCode: '退出码', signal: '信号', stdout: '标准输出', stderr: '错误输出', truncated: '仅保留末尾输出。',
     output: '输出', waitingOutput: '等待输出…', emptyOutput: '无输出',
     insertStdout: '将标准输出填入输入框', insertStderr: '将错误输出填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
+    interactive: '交互', terminal: '终端', insertTerminal: '将终端输出填入输入框', terminalInput: '终端键盘输入',
+    terminalInputHint: '点击此处输入 · 支持方向键、回车、Ctrl+C', terminalInputPaused: '终端输入暂不可用',
+    'terminal-unavailable': '交互终端不可用。未切换到普通终端。',
+    'terminal-input-unavailable': '输入未送出。请查看当前运行状态。', 'terminal-input-unconfirmed': '未确认输入，请先查看终端；未自动重发。',
     attempt: '运行次数', revision: '修订', revisedFrom: '修订自',
     running: '运行中', succeeded: '成功', failed: '失败', 'timed-out': '超时',
     interrupted: '已中断，未自动重跑', unavailable: '未能启动或取得结果', 'sandbox-denied': '沙箱拒绝了操作，未提权',
@@ -36,6 +40,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     exitCode: 'Exit code', signal: 'Signal', stdout: 'Standard output', stderr: 'Standard error', truncated: 'Only the tail of the output is shown.',
     output: 'Output', waitingOutput: 'Waiting for output…', emptyOutput: 'No output',
     insertStdout: 'Add standard output to the prompt', insertStderr: 'Add standard error to the prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
+    interactive: 'Interactive', terminal: 'Terminal', insertTerminal: 'Add terminal output to the prompt', terminalInput: 'Terminal keyboard input',
+    terminalInputHint: 'Click to type · Arrow keys, Enter, Ctrl+C', terminalInputPaused: 'Terminal input unavailable',
+    'terminal-unavailable': 'The interactive terminal is unavailable. No ordinary shell was opened.',
+    'terminal-input-unavailable': 'Input was not sent. Check the current run.', 'terminal-input-unconfirmed': 'Input unconfirmed. Check the terminal; nothing was resent.',
     attempt: 'Attempt', revision: 'Revision', revisedFrom: 'Revises',
     running: 'Running', succeeded: 'Succeeded', failed: 'Failed', 'timed-out': 'Timed out',
     interrupted: 'Interrupted; not retried', unavailable: 'Could not start or retrieve the result', 'sandbox-denied': 'Sandbox denied the operation; no escalation',
@@ -90,6 +98,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 .dsh-run-stream-wrap[data-insertable] .dsh-run-stream { padding-right:40px; }
 .dsh-run-insert { position:absolute; top:4px; right:9px; width:24px; height:24px; }
 .dsh-run-insert-feedback { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+[data-run-terminal] { padding-top:6px; }
+[data-run-terminal] pre.dsh-run-stream { max-height:min(32vh,255px); white-space:pre; overflow-wrap:normal; }
+.dsh-run-terminal-keys { display:grid; gap:4px; margin-top:5px; }
+.dsh-run-terminal-keys textarea { box-sizing:border-box; width:100%; resize:none; padding:6px 8px; color:inherit; background:transparent; border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-sm); font:inherit; }
 .dsh-run-tag { flex:none; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-other { border-top:1px solid var(--dsw-alias-border-l1); max-height:min(44vh,380px); overflow:auto; }
@@ -99,7 +111,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 
   const DOCK = 'conversation.input.dock';
   const PRESET = 'collaborative-editor';
-  const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied']);
+  const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied', 'terminal-unavailable']);
   const svg = (variant, ...children) => h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true, 'data-run-icon': variant }, ...children);
   const playIcon = () => svg('play', h('path', { d: 'M5 3.5 13 8 5 12.5Z', fill: 'currentColor' }));
   const insertIcon = () => svg('insert', h('path', { d: 'M8 3.5v9m-3.5-3.5L8 12.5 11.5 9', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
@@ -116,7 +128,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     const following = useRef(true);
     const [feedback, setFeedback] = useState(null);
     const label = t(channel);
-    const insertLabel = t(channel === 'stdout' ? 'insertStdout' : 'insertStderr');
+    const insertLabel = t({ stdout: 'insertStdout', stderr: 'insertStderr', terminal: 'insertTerminal' }[channel]);
     useLayoutEffect(() => {
       if (ref.current && following.current) ref.current.scrollTop = ref.current.scrollHeight;
     }, [text]);
@@ -152,6 +164,92 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
         data?.truncated === true ? h('p', { key: 'truncated' }, t('truncated')) : null,
       ] : null);
   }
+  const TERMINAL_KEYS = new Set(['Enter', 'Backspace', 'Escape', 'Delete', 'ArrowUp', 'ArrowDown', 'ArrowLeft',
+    'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
+
+  function TerminalInput({ callId, attempt, send, enabled, t }) {
+    const [error, setError] = useState(null);
+    const active = useRef(null);
+    const composing = useRef(false);
+    useLayoutEffect(() => {
+      const state = { queue: [], sending: false };
+      active.current = enabled ? state : null;
+      setError(null);
+      return () => {
+        if (active.current === state) active.current = null;
+        state.queue.length = 0;
+      };
+    }, [enabled, callId, attempt]);
+
+    async function sendInput(event, input) {
+      const state = active.current;
+      if (!state || !event.nativeEvent?.isTrusted) return;
+      if (state.queue.length >= 32) {
+        setError('terminal-input-unavailable');
+        return;
+      }
+      state.queue.push({ ...input, attempt, id: crypto.randomUUID() });
+      if (state.sending) return;
+      state.sending = true;
+      while (active.current === state && state.queue.length) {
+        const message = state.queue.shift();
+        try {
+          const result = await send(callId, 'terminal-input', message);
+          if (active.current !== state) return;
+          if (result?.status === 'settled' && result.decision?.callId === callId && result.decision.data?.inputId === message.id) {
+            setError(null);
+            continue;
+          }
+          setError(result?.status === 'refused' && result.reason !== 'terminal-input-unconfirmed'
+            ? 'terminal-input-unavailable' : 'terminal-input-unconfirmed');
+        } catch {
+          if (active.current === state) setError('terminal-input-unconfirmed');
+        }
+        // A lost reply doesn't tell us whether bytes reached the program. Don't replay or send the queued tail.
+        state.queue.length = 0;
+        break;
+      }
+      state.sending = false;
+    }
+
+    function consumeText(event) {
+      if (composing.current || event.nativeEvent?.isComposing) return;
+      const { currentTarget: input } = event;
+      const text = input.value;
+      input.value = '';
+      if (text) void sendInput(event, { text });
+    }
+    function keyDown(event) {
+      if (!enabled || !event.nativeEvent?.isTrusted || composing.current || event.nativeEvent?.isComposing || event.altKey || event.metaKey) return;
+      const lower = event.key.toLowerCase();
+      const key = event.ctrlKey ? lower === 'c' ? 'Interrupt' : lower === 'd' ? 'EndOfInput' : null : event.key;
+      if (key === null || (!TERMINAL_KEYS.has(key) && !event.ctrlKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void sendInput(event, { key });
+    }
+
+    return h('div', { className: 'dsh-run-terminal-keys' },
+      h('textarea', { rows: 1, dir: 'ltr', spellCheck: false, autoComplete: 'off', autoCapitalize: 'off',
+        'aria-label': t('terminalInput'), placeholder: t(enabled ? 'terminalInputHint' : 'terminalInputPaused'), disabled: !enabled,
+        onKeyDown: keyDown, onChange: consumeText,
+        onCompositionStart: () => { composing.current = true; },
+        onCompositionEnd: event => { composing.current = false; consumeText(event); } }),
+      error ? h('small', { role: 'status' }, t(error)) : null);
+  }
+
+  function TerminalPane({ proposal, run, busy, send, appendOutput, t }) {
+    const active = isActive(run.phase);
+    const text = active ? run.data.liveOutput?.stdout : run.data.stdout;
+    const truncated = active ? run.data.liveOutput?.truncated : run.data.truncated;
+    const enabled = !!send && run.canStop && run.data.terminalReady === true && !busy && run.auxiliary !== 'stopping';
+    return h('div', { className: 'dsh-run-output', 'data-run-terminal': '' },
+      text ? h(OutputText, { channel: 'terminal', text, appendOutput: active ? undefined : appendOutput, t })
+        : h('p', null, t(run.spinning ? 'waitingOutput' : 'emptyOutput')),
+      truncated ? h('p', null, t('truncated')) : null,
+      active ? h(TerminalInput, { callId: proposal.callId, attempt: run.attempt, send, enabled, t }) : null);
+  }
+
   const unavailableReasons = new Set(['unknown', 'unavailable', 'not-live-root', 'closing']);
   const errorCodePattern = /^[a-z][a-z0-9-]{0,31}\/[a-z][a-z0-9-]{0,63}$/;
   const hasRunDetails = proposal => typeof proposal.details?.command === 'string' && typeof proposal.details?.workdir === 'string';
@@ -274,7 +372,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       event => void run.control('remove', event), removeIcon()) : null];
   }
 
-  function RunDetails({ id, expanded, proposal, revisedFrom, run, outputOpen, setOutputOpen, appendOutput, t }) {
+  function RunDetails({ id, expanded, proposal, revisedFrom, run, busy, terminalSend, outputOpen, setOutputOpen, appendOutput, t }) {
     const { workdir, command, scriptPath } = proposal.details;
     const { phase, pending, unconfirmed, canDismiss, data, errorCode } = run;
     return h('div', { id, className: 'dsh-run-content', hidden: !expanded }, expanded ? [
@@ -290,8 +388,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       unconfirmed && errorCode !== undefined ? h('p', { key: 'errorCode' }, t('errorCode'), ': ', h('code', null, errorCode)) : null,
       typeof data.exitCode === 'number' ? h('div', { key: 'exit' }, t('exitCode'), ': ', String(data.exitCode)) : null,
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
-      run.spinning || run.final ? h(OutputPane, { key: 'output-' + run.attempt, data: isActive(phase) ? data.liveOutput : data,
-        appendOutput, open: outputOpen, setOpen: setOutputOpen, spinning: run.spinning, t }) : null,
+      run.spinning || run.final ? proposal.details.interactive === true
+        ? h(TerminalPane, { key: 'terminal-' + run.attempt, proposal, run, busy, send: terminalSend, appendOutput, t })
+        : h(OutputPane, { key: 'output-' + run.attempt, data: isActive(phase) ? data.liveOutput : data,
+          appendOutput, open: outputOpen, setOpen: setOutputOpen, spinning: run.spinning, t }) : null,
     ] : null);
   }
 
@@ -310,11 +410,13 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
           onClick: () => setExpanded(value => !value) },
           h('span', { className: 'dsh-run-title', title: proposal.title }, proposal.title),
           revisedFrom ? h('span', { className: 'dsh-run-tag' }, t('revision')) : null,
+          proposal.details.interactive === true ? h('span', { className: 'dsh-run-tag' }, t('interactive')) : null,
           run.attempt > 1 ? h('span', { className: 'dsh-run-tag', title: t('attempt') }, '#' + run.attempt) : null,
           h('span', { className: 'dsh-run-phase', role: 'status' }, t(run.status)),
           h('span', { className: 'dsh-run-chevron' }, chevronIcon(expanded))),
         h(RowAction, { run, agentBusy, t })),
-      h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, outputOpen, setOutputOpen, appendOutput, t }));
+      h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, busy: agentBusy,
+        terminalSend: executionAvailable ? send : undefined, outputOpen, setOutputOpen, appendOutput, t }));
   }
 
   function RunHistory({ history, row, t }) {
@@ -357,6 +459,8 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
           const binding = ctx.sessions.binding(sessionId);
           return {
             async send(callId, verb, payload) {
+              // Don't let a stale terminal component write after its session binding has been replaced.
+              if (verb === 'terminal-input' && (!binding || ctx.sessions.binding(sessionId) !== binding)) return { status: 'refused' };
               // Typert expects the optional payload to occupy its own argument slot.
               const result = await ctx.remote.actionCards.act(sessionId, callId, verb, payload);
               return result.ok ? result.value : { status: 'unconfirmed', errorCode: result.error?.code };

@@ -16,9 +16,10 @@ function reviewedPath(s) {
 
 export function isDraft(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (Object.keys(value).some(key => !['workdir', 'command', 'scriptPath', 'revises'].includes(key))) return false;
+  if (Object.keys(value).some(key => !['workdir', 'command', 'scriptPath', 'revises', 'interactive'].includes(key))) return false;
   return reviewedPath(value.workdir) && typeof value.command === 'string' && value.command.trim() !== ''
     && !CONTROLS.test(value.command) && Buffer.byteLength(value.command, 'utf8') <= COMMAND_BYTES
+    && (value.interactive === undefined || value.interactive === true)
     && (value.scriptPath === undefined || reviewedPath(value.scriptPath))
     && (value.revises === undefined || (typeof value.revises === 'string'
       && value.revises.length > 0 && value.revises.length <= 256 && !/\s/u.test(value.revises) && !CONTROLS.test(value.revises)));
