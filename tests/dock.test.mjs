@@ -314,22 +314,33 @@ test('outside the collaborative editor the card displays without execution contr
   assert.equal(by(f.render(), 'aria-label', 'stdout').children[0], 'previous output\n');
 });
 
-test('copy adds stdout, stderr and the exact run reference to the same draft without sending', async () => {
+test('each output box has an arrow that appends only that stream, without sending', async () => {
   const f = await dockFixture();
-  f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 2, exitCode: 1, stdout: 'build\n', stderr: 'error\n', truncated: true } };
+  const stdout = '  build output\nsecond line\n';
+  const stderr = 'error output\tfrom tool\n';
+  f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 2, exitCode: 1, stdout, stderr, truncated: true } };
   by(f.render(), 'aria-expanded', false).props.onClick();
-  const copy = by(f.render(), 'aria-label', 'insertOutput');
-  assert.equal(copy.props.type, 'button');
-  copy.props.onClick({ nativeEvent: { isTrusted: false } });
+  const expanded = f.render();
+  const frames = expanded.filter(node => node.props.className === 'dsh-run-stream-wrap');
+  const stdoutArrow = by(expanded, 'aria-label', 'insertStdout');
+  const stderrArrow = by(expanded, 'aria-label', 'insertStderr');
+  assert.equal(frames.length, 2);
+  for (const [index, channel, arrow] of [[0, 'stdout', stdoutArrow], [1, 'stderr', stderrArrow]]) {
+    assert.equal(frames[index].children[0].props['aria-label'], channel);
+    assert.equal(frames[index].children[1], arrow);
+    assert.equal(arrow.props.type, 'button');
+    assert.equal(arrow.children[0].props['data-run-icon'], 'insert');
+  }
+  const trusted = { nativeEvent: { isTrusted: true } };
+  stdoutArrow.props.onClick({ nativeEvent: { isTrusted: false } });
   assert.equal(f.getDraft(), 'existing draft');
-  copy.props.onClick({ nativeEvent: { isTrusted: true } });
-  assert.equal(f.appended.length, 1);
-  assert.match(f.getDraft(), /^existing draft\n\noutputData: Review command/u);
-  assert.match(f.getDraft(), /callId: card-1\nattempt: 2\nstatus: failed\nexitCode: 1/u);
-  assert.match(f.getDraft(), /stdout:\nbuild/u);
-  assert.match(f.getDraft(), /stderr:\nerror/u);
-  assert.match(f.getDraft(), /truncated/u);
-  assert.ok(f.render().some(node => node.children.includes('inserted')));
+  stderrArrow.props.onClick(trusted);
+  assert.deepEqual(f.appended, [stderr]);
+  assert.equal(f.getDraft(), 'existing draft\n\n' + stderr);
+  stdoutArrow.props.onClick(trusted);
+  assert.deepEqual(f.appended, [stderr, stdout]);
+  assert.equal(f.getDraft(), 'existing draft\n\n' + stderr + '\n\n' + stdout);
+  assert.ok(f.render().some(node => node.props['aria-live'] === 'polite' && node.children.includes('inserted')));
   assert.deepEqual(f.calls, []);
 });
 
@@ -338,7 +349,8 @@ test('a blocked draft or a stale session binding never replaces or submits text'
   f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'done' } };
   by(f.render(), 'aria-expanded', false).props.onClick();
   f.lockDraft();
-  const click = () => by(f.render(), 'aria-label', 'insertOutput').props.onClick({ nativeEvent: { isTrusted: true } });
+  assert.equal(by(f.render(), 'aria-label', 'insertStderr'), undefined);
+  const click = () => by(f.render(), 'aria-label', 'insertStdout').props.onClick({ nativeEvent: { isTrusted: true } });
   click();
   assert.ok(f.render().some(node => node.children.includes('insertBlocked')));
   assert.equal(f.appended.length, 1);
@@ -362,7 +374,7 @@ test('rerun and stop use the projected attempt, keep the spinner through acknowl
   assert.deepEqual(f.calls, [['session', 'card-1', 'run', { attempt: 1 }]]);
   const submitting = f.render();
   assert.equal(by(submitting, 'role', 'status').children[0], 'submitting');
-  assert.equal(by(submitting, 'aria-label', 'insertOutput'), undefined);
+  assert.equal(by(submitting, 'data-run-icon', 'insert'), undefined);
   assert.equal(by(submitting, 'aria-label', 'stdout'), undefined);
   await new Promise(setImmediate);
   assert.equal(by(f.render(), 'role', 'status').children[0], 'running');
@@ -370,6 +382,9 @@ test('rerun and stop use the projected attempt, keep the spinner through acknowl
   const running = f.render();
   assert.ok(running.some(node => node.children.includes('#2')));
   assert.equal(by(running, 'aria-label', 'stdout').children[0], 'next');
+  by(running, 'aria-label', 'insertStdout').props.onClick(trusted);
+  assert.deepEqual(f.appended, ['next']);
+  assert.equal(by(running, 'aria-label', 'insertStderr'), undefined);
   const stop = by(running, 'aria-label', 'stop');
   stop.props.onClick({ nativeEvent: { isTrusted: false } });
   stop.props.onClick(trusted);

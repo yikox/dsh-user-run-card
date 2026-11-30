@@ -1,6 +1,6 @@
 {
   "name": "dsh-user-run-card",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "DeepSeek Harness 协作编辑预设的运行请求卡",
   "type": "module",
   "engines": {

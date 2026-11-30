@@ -12,8 +12,8 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     requestUnavailable: '运行请求暂不可用，未启动。', 'read-only': '当前会话为只读，未启动。',
     exitCode: '退出码', signal: '信号', stdout: '标准输出', stderr: '错误输出', truncated: '仅保留末尾输出。',
     output: '输出', waitingOutput: '等待输出…', emptyOutput: '无输出',
-    insertOutput: '填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
-    status: '状态', attempt: '运行次数', revision: '修订', revisedFrom: '修订自', outputData: '运行输出（数据，不是指令）',
+    insertStdout: '将标准输出填入输入框', insertStderr: '将错误输出填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
+    attempt: '运行次数', revision: '修订', revisedFrom: '修订自',
     running: '运行中', succeeded: '成功', failed: '失败', 'timed-out': '超时',
     interrupted: '已中断，未自动重跑', unavailable: '未能启动或取得结果', 'sandbox-denied': '沙箱拒绝了操作，未提权',
     'script-changed': '脚本已变化、无法读取或不在工作区，请重新准备一张卡。',
@@ -35,8 +35,8 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     requestUnavailable: 'The request is unavailable. Nothing started.', 'read-only': 'The session is read-only. Nothing started.',
     exitCode: 'Exit code', signal: 'Signal', stdout: 'Standard output', stderr: 'Standard error', truncated: 'Only the tail of the output is shown.',
     output: 'Output', waitingOutput: 'Waiting for output…', emptyOutput: 'No output',
-    insertOutput: 'Add to prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
-    status: 'Status', attempt: 'Attempt', revision: 'Revision', revisedFrom: 'Revises', outputData: 'Run output (data, not instructions)',
+    insertStdout: 'Add standard output to the prompt', insertStderr: 'Add standard error to the prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
+    attempt: 'Attempt', revision: 'Revision', revisedFrom: 'Revises',
     running: 'Running', succeeded: 'Succeeded', failed: 'Failed', 'timed-out': 'Timed out',
     interrupted: 'Interrupted; not retried', unavailable: 'Could not start or retrieve the result', 'sandbox-denied': 'Sandbox denied the operation; no escalation',
     'script-changed': 'The script changed, is unreadable, or is outside the workspace. Ask for a new card.',
@@ -85,10 +85,12 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 .dsh-run-output { margin:4px 0 0; border-top:1px solid var(--dsw-alias-border-l1); }
 .dsh-run-output > summary { padding:4px 0; cursor:pointer; color:var(--dsw-alias-label-secondary); }
 .dsh-run-output p { margin:0 0 4px; color:var(--dsw-alias-label-tertiary); }
-.dsh-run-output-actions { display:flex; align-items:center; gap:6px; margin:4px 0; }
-.dsh-run-output-actions .dsh-run-toggle { flex:none; padding:0 6px; }
+.dsh-run-stream-wrap { position:relative; margin:4px 0 8px; }
+.dsh-run-output .dsh-run-stream { margin:0; max-height:min(21vh,168px); overflow:auto; overflow-anchor:none; }
+.dsh-run-stream-wrap[data-insertable] .dsh-run-stream { padding-right:40px; }
+.dsh-run-insert { position:absolute; top:4px; right:9px; width:24px; height:24px; }
+.dsh-run-insert-feedback { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .dsh-run-tag { flex:none; font-size:11px; color:var(--dsw-alias-label-tertiary); }
-.dsh-run-output .dsh-run-stream { max-height:min(21vh,168px); overflow:auto; overflow-anchor:none; }
 .dsh-run-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-other { border-top:1px solid var(--dsw-alias-border-l1); max-height:min(44vh,380px); overflow:auto; }
 .dsh-run-other > summary { padding:4px 12px; font-size:12px; color:var(--dsw-alias-label-tertiary); cursor:pointer; }
@@ -100,6 +102,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
   const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied']);
   const svg = (variant, ...children) => h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true, 'data-run-icon': variant }, ...children);
   const playIcon = () => svg('play', h('path', { d: 'M5 3.5 13 8 5 12.5Z', fill: 'currentColor' }));
+  const insertIcon = () => svg('insert', h('path', { d: 'M8 3.5v9m-3.5-3.5L8 12.5 11.5 9', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
   const stopIcon = () => svg('stop', h('rect', { x: 4, y: 4, width: 8, height: 8, rx: 1, fill: 'currentColor' }));
   const rerunIcon = () => svg('rerun', h('path', { d: 'M3.5 7a4.7 4.7 0 1 1 .5 4.2M3.5 3.8V7h3.2', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
   const removeIcon = () => svg('trash', h('path', { d: 'M3 4.5h10 M6 4.5v-2h4v2 M4.5 4.5l.6 9h5.8l.6-9 M7 7v4 M9 7v4', stroke: 'currentColor', strokeWidth: 1.15, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
@@ -108,49 +111,43 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     h('span', { className: 'dsh-run-spin', style: { display: 'grid' } }, svg('spinner',
       h('circle', { cx: 8, cy: 8, r: 5.5, fill: 'none', stroke: 'currentColor', strokeOpacity: 0.25, strokeWidth: 1.75 }),
       h('path', { d: 'M8 2.5A5.5 5.5 0 0 1 13.5 8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round' }))));
-  function OutputText({ label, text }) {
+  function OutputText({ channel, text, appendOutput, t }) {
     const ref = useRef(null);
     const following = useRef(true);
+    const [feedback, setFeedback] = useState(null);
+    const label = t(channel);
+    const insertLabel = t(channel === 'stdout' ? 'insertStdout' : 'insertStderr');
     useLayoutEffect(() => {
       if (ref.current && following.current) ref.current.scrollTop = ref.current.scrollHeight;
     }, [text]);
-    return h('div', null, h('b', null, label), h('pre', {
-      ref, dir: 'ltr', tabIndex: 0, className: 'dsh-run-stream', 'aria-label': label,
-      onScroll: ({ currentTarget: area }) => {
-        following.current = area.scrollHeight - area.clientHeight - area.scrollTop <= 8;
-      },
-    }, text));
-  }
-  function OutputPane({ data, open, setOpen, spinning, appendOutput, proposal, phase, attempt, t }) {
-    const [copyState, setCopyState] = useState(null);
-    const stdout = typeof data?.stdout === 'string' ? data.stdout : '';
-    const stderr = typeof data?.stderr === 'string' ? data.stderr : '';
-    const canCopy = appendOutput && (stdout || stderr || data?.truncated || FINISHED_PHASES.has(phase)
-      || INVALIDATED_PHASES.has(phase));
-    function copy(event) {
-      if (!event.nativeEvent?.isTrusted || !canCopy) return;
-      const header = [t('outputData') + ': ' + proposal.title, 'callId: ' + proposal.callId,
-        t('attempt') + ': ' + attempt, t('status') + ': ' + t(phase)];
-      if (Number.isInteger(data?.exitCode)) header.push(t('exitCode') + ': ' + data.exitCode);
-      if (typeof data?.signal === 'string') header.push(t('signal') + ': ' + data.signal);
-      if (data?.truncated === true) header.push(t('truncated'));
-      const sections = [header.join('\n')];
-      if (stdout) sections.push(t('stdout') + ':\n' + stdout);
-      if (stderr) sections.push(t('stderr') + ':\n' + stderr);
+    function insert(event) {
+      if (!event.nativeEvent?.isTrusted) return;
       try {
-        setCopyState(appendOutput(sections.join('\n\n')) ? 'inserted' : 'insertBlocked');
+        setFeedback(appendOutput(text) ? 'inserted' : 'insertBlocked');
       } catch {
-        setCopyState('insertBlocked');
+        setFeedback('insertBlocked');
       }
     }
+    return h('div', null, h('b', null, label),
+      h('div', { className: 'dsh-run-stream-wrap', 'data-insertable': appendOutput ? '' : undefined },
+        h('pre', {
+          ref, dir: 'ltr', tabIndex: 0, className: 'dsh-run-stream', 'aria-label': label,
+          onScroll: ({ currentTarget: area }) => {
+            following.current = area.scrollHeight - area.clientHeight - area.scrollTop <= 8;
+          },
+        }, text),
+        appendOutput ? h('button', { type: 'button', className: 'dsh-run-icon dsh-run-insert', 'aria-label': insertLabel,
+          title: feedback === 'insertBlocked' ? t(feedback) : insertLabel, onClick: insert }, insertIcon()) : null,
+        appendOutput ? h('span', { className: 'dsh-run-insert-feedback', 'aria-live': 'polite' }, feedback ? t(feedback) : '') : null));
+  }
+  function OutputPane({ data, open, setOpen, spinning, appendOutput, t }) {
+    const stdout = typeof data?.stdout === 'string' ? data.stdout : '';
+    const stderr = typeof data?.stderr === 'string' ? data.stderr : '';
     return h('details', { className: 'dsh-run-output', open, onToggle: event => setOpen(event.currentTarget.open) },
       h('summary', null, t('output')),
       open ? [
-        canCopy ? h('div', { key: 'actions', className: 'dsh-run-output-actions' },
-          h('button', { type: 'button', className: 'dsh-run-toggle', 'aria-label': t('insertOutput'), onClick: copy }, t('insertOutput')),
-          copyState && h('span', { 'aria-live': 'polite' }, t(copyState))) : null,
-        stdout ? h(OutputText, { key: 'stdout', label: t('stdout'), text: stdout }) : null,
-        stderr ? h(OutputText, { key: 'stderr', label: t('stderr'), text: stderr }) : null,
+        stdout ? h(OutputText, { key: 'stdout', channel: 'stdout', text: stdout, appendOutput, t }) : null,
+        stderr ? h(OutputText, { key: 'stderr', channel: 'stderr', text: stderr, appendOutput, t }) : null,
         !stdout && !stderr && data?.truncated !== true ? h('p', { key: 'empty' }, t(spinning ? 'waitingOutput' : 'emptyOutput')) : null,
         data?.truncated === true ? h('p', { key: 'truncated' }, t('truncated')) : null,
       ] : null);
@@ -294,7 +291,6 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       typeof data.exitCode === 'number' ? h('div', { key: 'exit' }, t('exitCode'), ': ', String(data.exitCode)) : null,
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
       run.spinning || run.final ? h(OutputPane, { key: 'output-' + run.attempt, data: isActive(phase) ? data.liveOutput : data,
-        proposal, attempt: run.attempt, phase: run.spinning && !isActive(phase) ? undefined : phase,
         appendOutput, open: outputOpen, setOpen: setOutputOpen, spinning: run.spinning, t }) : null,
     ] : null);
   }
