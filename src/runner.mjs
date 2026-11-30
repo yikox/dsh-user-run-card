@@ -7,6 +7,8 @@ const PRESET = 'collaborative-editor';
 const SKILL = 'user-run-card';
 const FINISHED = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied', 'terminal-unavailable']);
 const INVALIDATED = new Set(['script-changed', 'outside-workspace', 'workspace-changed']);
+const UNSTARTED = new Set(['pending', 'dismissed', 'replaced']);
+const CARD_PAGE_SIZE = 30;
 const BLOCKED_TOOLS = new Set(['bash', 'pwsh', 'run_code', 'extended_terminal_exec', 'terminal_exec', 'cua', 'browser',
   'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
   'session_dispatch_create', 'session_dispatch_prompt']);
@@ -21,6 +23,12 @@ const positiveAttempt = value => Number.isSafeInteger(value) && value > 0;
 const attemptOf = decision => positiveAttempt(decision.data?.attempt) ? decision.data.attempt : 1;
 const complete = phase => FINISHED.has(phase) || INVALIDATED.has(phase);
 
+function managementState(decision) {
+  const phase = decision?.phase ?? 'pending';
+  const unstarted = UNSTARTED.has(phase);
+  return { phase, attempt: unstarted ? 0 : attemptOf(decision), removable: unstarted || complete(phase) };
+}
+
 export function createRunCard(ctx, details) {
   const active = new Map();
   let closing = false;
@@ -29,6 +37,7 @@ export function createRunCard(ctx, details) {
     && agent.session.header?.origin !== 'subagent';
   const readPolicy = agent => ctx.sandboxPolicy.resolve({ session: agent.session });
   const inEditor = agent => ctx.agentPresets.composedPreset(agent.ctx) === PRESET;
+  const canManage = agent => !closing && Boolean(isLiveRoot(agent)) && inEditor(agent);
   const viewOf = agent => ctx.actionCards.view(agent.session);
   const decisionOf = (agent, callId) => own(viewOf(agent).decisions, callId);
   const logFailure = error => ctx.logger.warn('user-run-card could not settle a run: %s', errorName(error));
@@ -175,6 +184,35 @@ export function createRunCard(ctx, details) {
     return settled(record(agent, callId, 'removed', attempt));
   }
 
+  function manage({ action, callId, attempt, beforeTurn }, { agent, parent, signal }) {
+    if (parent !== undefined || signal.aborted || !canManage(agent)) return refused('not-available');
+    if (action === 'list' ? callId !== undefined || attempt !== undefined
+      : callId === undefined || attempt === undefined || beforeTurn !== undefined) return refused('invalid-arguments');
+    const { proposals, decisions } = viewOf(agent);
+    if (action === 'list') {
+      const page = Object.values(proposals)
+        .filter(card => card.action === ACTION && (beforeTurn === undefined || card.turn < beforeTurn)
+          && own(decisions, card.callId)?.phase !== 'removed')
+        .sort((a, b) => b.turn - a.turn).slice(0, CARD_PAGE_SIZE + 1);
+      // The cursor uses proposal turns, so removal between pages does not skip old cards.
+      const more = page.length > CARD_PAGE_SIZE;
+      if (more) page.pop();
+      return { status: 'listed', cards: page.map(card => ({ callId: card.callId, title: card.title,
+        ...managementState(own(decisions, card.callId)) })), ...(more ? { nextBeforeTurn: page.at(-1).turn } : {}) };
+    }
+
+    const decision = own(decisions, callId);
+    if (own(proposals, callId)?.action !== ACTION || (decision && decision.action !== ACTION)) return refused('card-not-found');
+    const current = managementState(decision);
+    if (current.phase !== 'removed') {
+      if (!current.removable) return refused('card-not-removable');
+      // An old listing must not remove a later attempt of the same card.
+      if (current.attempt !== attempt) return refused('stale-attempt');
+      record(agent, callId, 'removed', attempt);
+    }
+    return { status: 'removed', callId };
+  }
+
   async function writeTerminal(agent, callId, payload) {
     const input = terminalInput(payload);
     if (!input) return refused('invalid-run');
@@ -230,6 +268,8 @@ export function createRunCard(ctx, details) {
 
   return {
     kind,
+    canManage,
+    manage,
     guard(exec) {
       const { agent, name, arguments: args } = exec;
       if (agent === undefined) return undefined;
