@@ -13,7 +13,8 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
   let currentBinding = binding, draft = 'existing draft', draftResult = 'applied';
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
   const react = {
-    createElement: h, useId: () => 'script-panel',
+    createElement: h, useId: () => 'script-panel', useCallback: fn => fn,
+    useEffect() {},
     useLayoutEffect(fn) { layoutEffects.push(fn); },
     useRef(value) { const i = hook++; return values[i] ??= { current: value }; },
     useState(initial) {

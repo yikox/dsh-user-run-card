@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
-  const { createElement: h, useId, useLayoutEffect, useRef, useState } = require('react');
+  const { createElement: h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } = require('react');
   const zh = {
     panel: '运行请求', pending: '待运行', busy: '等会话空闲后再运行', other: '其他运行请求', dismissed: '未运行', replaced: '已被新请求替换',
     executor: '执行器', workdir: '目录', script: '脚本', command: '命令',
@@ -463,15 +463,29 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 
   function RunRow({ proposal, decision, revisedFrom, agentBusy, send, appendOutput, t, primary = false, executionAvailable = false }) {
     const controls = useId();
+    const cardRef = useRef(null);
     const [panes, setPanes] = useState(null);
     const run = useRunActions({ proposal, decision, agentBusy, send, executionAvailable });
     const viewAttempt = run.spinning && !isActive(run.phase) ? run.attempt + 1 : run.attempt;
     const choices = panes?.attempt === viewAttempt ? panes : undefined;
-    const expanded = choices?.expanded ?? (run.spinning || (primary && (run.pending || run.final)));
+    const expanded = run.phase !== 'removed' && (choices?.expanded ?? (run.spinning || (primary && (run.pending || run.final))));
     const codeOpen = choices?.code ?? (!run.spinning && !FINISHED_PHASES.has(run.phase));
-    const setPane = (name, open) => setPanes(previous => ({ ...(previous?.attempt === viewAttempt ? previous : { attempt: viewAttempt }), [name]: open }));
+    const setPane = useCallback((name, open) => setPanes(previous => ({
+      ...(previous?.attempt === viewAttempt ? previous : { attempt: viewAttempt }), [name]: open,
+    })), [viewAttempt]);
+    useEffect(() => {
+      const card = cardRef.current;
+      if (!expanded || !card) return;
+      const doc = card.ownerDocument;
+      const collapse = event => {
+        if (event.detail > 0 && !event.composedPath().includes(card)) setPane('expanded', false);
+      };
+      // On click the target is already determined; don't collapse on pointerdown.
+      doc.addEventListener('click', collapse, true);
+      return () => doc.removeEventListener('click', collapse, true);
+    }, [expanded, setPane]);
     if (run.phase === 'removed') return null;
-    return h('section', { className: 'dsh-run-row', 'data-user-run-card': '', 'data-run-phase': run.visiblePhase, 'aria-busy': run.spinning },
+    return h('section', { ref: cardRef, className: 'dsh-run-row', 'data-user-run-card': '', 'data-run-phase': run.visiblePhase, 'aria-busy': run.spinning },
       h('div', { className: 'dsh-run-head' },
         h('button', { type: 'button', className: 'dsh-run-toggle', 'aria-expanded': expanded, 'aria-controls': controls,
           onClick: () => setPane('expanded', !expanded) },
