@@ -76,19 +76,23 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
 }
 const by = (nodes, attr, value) => nodes.find(node => node.props[attr] === value);
 
-test('run card shares the todo dock and reveals the exact script only when expanded', async () => {
+test('the todo dock shows the reviewed script first and keeps execution options above a folded card', async () => {
   const f = await dockFixture();
   assert.equal(f.descriptor.name, 'conversation.input.dock');
   assert.equal(f.descriptor.order, 1);
   assert.deepEqual(f.render(false, undefined).filter(n => Object.hasOwn(n.props, 'data-user-run-dock')).length, 1);
   assert.deepEqual(f.render(false, { proposals: {} }), []);
-  const collapsed = f.render();
-  assert.ok(by(collapsed, 'data-run-icon', 'play'));
-  assert.equal(collapsed.some(node => node.type === 'pre'), false);
-  by(collapsed, 'aria-expanded', false).props.onClick();
   const expanded = f.render();
-  assert.equal(by(expanded, 'aria-expanded', true).props['aria-controls'], 'script-panel');
+  assert.ok(by(expanded, 'data-run-icon', 'play'));
+  const toggle = by(expanded, 'aria-expanded', true);
+  assert.equal(toggle.props['aria-controls'], 'script-panel');
   assert.deepEqual(expanded.filter(node => node.type === 'pre').map(node => node.children[0]), [f.proposal.details.command]);
+  assert.equal(by(expanded, 'aria-label', 'sendResult').props.checked, false);
+  toggle.props.onClick();
+  const collapsed = f.render();
+  assert.equal(collapsed.some(node => node.type === 'pre'), false);
+  assert.ok(by(collapsed, 'aria-label', 'sendResult'));
+  assert.equal(collapsed.find(node => node.type === 'select').props.value, 'bash-sandbox');
   assert.deepEqual(f.calls, []);
 });
 
@@ -103,6 +107,8 @@ test('only a trusted triangle click starts one request, showing a spinner while 
   assert.deepEqual(f.calls, [['session', 'card-1', 'run', undefined]]);
   const submitting = f.render();
   assert.ok(by(submitting, 'data-run-icon', 'spinner'));
+  assert.equal(by(submitting, 'className', 'dsh-run-code').props.open, false);
+  assert.equal(by(submitting, 'className', 'dsh-run-output').props.open, true);
   assert.equal(by(submitting, 'aria-label', 'run'), undefined);
   f.view.decisions['card-1'] = { phase: 'running' };
   assert.ok(by(f.render(), 'data-run-icon', 'spinner'));
@@ -148,7 +154,6 @@ test('delete icon is shown only for finished runs and removed cards stay out of 
 
 test('the dismiss button passes the optional payload slot without starting a run', async () => {
   const f = await dockFixture();
-  by(f.render(), 'aria-expanded', false).props.onClick();
   const dismiss = f.render().find(node => node.type === 'button' && node.children[0] === 'cancel');
   assert.ok(dismiss);
   dismiss.props.onClick({ nativeEvent: { isTrusted: true } });
@@ -212,27 +217,26 @@ test('a settled receipt renders its result before the observation catches up', a
   assert.equal(by(f.render(), 'aria-label', 'run'), undefined);
 });
 
-test('executor and directory share a row above a separate command block', async () => {
+test('the top executor selector precedes the directory and intact command block', async () => {
   const f = await dockFixture();
   f.proposal.brief = 'Waits without writing files.';
   f.proposal.details.command = '  sleep 10\n';
-  const collapsed = f.render();
-  assert.equal(by(collapsed, 'data-user-run-dock', '').props['aria-label'], 'panel');
-  assert.equal(collapsed.some(node => node.children.includes('panel')), false);
-  assert.equal(by(collapsed, 'className', 'dsh-run-inputs'), undefined);
-  assert.equal(by(collapsed, 'aria-label', 'command'), undefined);
-  by(collapsed, 'aria-expanded', false).props.onClick();
   const expanded = f.render();
+  assert.equal(by(expanded, 'data-user-run-dock', '').props['aria-label'], 'panel');
+  assert.equal(expanded.some(node => node.children.includes('panel')), false);
   assert.equal(expanded.filter(node => node.children.includes(f.proposal.title)).length, 1);
   assert.equal(expanded.some(node => node.children.includes(f.proposal.brief)), false);
   const row = by(expanded, 'className', 'dsh-run-inputs');
   const entries = row.children.filter(Boolean).map(span => [span.children[0], span.children[2].children[0]]);
-  assert.deepEqual(entries, [['executor', 'Bash'], ['workdir', '/workspace']]);
+  assert.deepEqual(entries, [['workdir', '/workspace']]);
+  const selector = expanded.find(node => node.type === 'select');
+  assert.equal(selector.props.value, 'bash-sandbox');
+  assert.ok(expanded.indexOf(selector) < expanded.indexOf(row));
   const commandBlock = by(expanded, 'aria-label', 'command');
   assert.equal(commandBlock.type, 'pre');
   assert.equal(commandBlock.children[0], '  sleep 10\n');
   const detail = by(expanded, 'id', by(expanded, 'aria-expanded', true).props['aria-controls']);
-  assert.equal(detail.children[detail.children.indexOf(row) + 1], commandBlock);
+  assert.equal(detail.children[detail.children.indexOf(row) + 1].props.className, 'dsh-run-code');
   assert.equal(f.calls.length, 0);
 });
 
@@ -241,11 +245,10 @@ test('multiline command content and the optional source path remain complete', a
   f.proposal.brief = 'Writes a report to the workspace.';
   f.proposal.details.scriptPath = '/workspace/check.sh';
   f.proposal.details.command = 'printf hello\n\n  printf world\n';
-  by(f.render(), 'aria-expanded', false).props.onClick();
   const expanded = f.render();
   const row = by(expanded, 'className', 'dsh-run-inputs');
   const entries = row.children.filter(Boolean).map(span => [span.children[0], span.children[2].children[0]]);
-  assert.deepEqual(entries, [['executor', 'Bash'], ['workdir', '/workspace'], ['script', '/workspace/check.sh']]);
+  assert.deepEqual(entries, [['workdir', '/workspace'], ['script', '/workspace/check.sh']]);
   assert.deepEqual(expanded.filter(node => node.type === 'pre').map(node => node.children[0]), [f.proposal.details.command]);
   assert.equal(expanded.some(node => node.children.includes(f.proposal.brief)), false);
   assert.equal(f.calls.length, 0);
@@ -308,11 +311,10 @@ test('output follows the end only while the viewer is near the bottom', async ()
 
 test('outside the collaborative editor the card displays without execution controls', async () => {
   const f = await dockFixture(undefined, false);
-  const collapsed = f.render();
-  assert.equal(by(collapsed, 'role', 'status').children[0], 'previewOnly');
-  assert.equal(by(collapsed, 'aria-label', 'run'), undefined);
-  by(collapsed, 'aria-expanded', false).props.onClick();
   const expanded = f.render();
+  assert.equal(by(expanded, 'role', 'status').children[0], 'previewOnly');
+  assert.equal(by(expanded, 'aria-label', 'run'), undefined);
+  assert.equal(expanded.some(node => node.type === 'select'), false);
   assert.equal(by(expanded, 'aria-label', 'command').children[0], f.proposal.details.command);
   assert.ok(expanded.some(n => n.children.includes('wrong-preset')));
   assert.equal(f.calls.length, 0);
@@ -325,7 +327,6 @@ test('each output box has an arrow that appends only that stream, without sendin
   const stdout = '  build output\nsecond line\n';
   const stderr = 'error output\tfrom tool\n';
   f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 2, exitCode: 1, stdout, stderr, truncated: true } };
-  by(f.render(), 'aria-expanded', false).props.onClick();
   const expanded = f.render();
   const frames = expanded.filter(node => node.props.className === 'dsh-run-stream-wrap');
   const stdoutArrow = by(expanded, 'aria-label', 'insertStdout');
@@ -353,7 +354,6 @@ test('each output box has an arrow that appends only that stream, without sendin
 test('a blocked draft or a stale session binding never replaces or submits text', async () => {
   const f = await dockFixture();
   f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'done' } };
-  by(f.render(), 'aria-expanded', false).props.onClick();
   f.lockDraft();
   assert.equal(by(f.render(), 'aria-label', 'insertStderr'), undefined);
   const click = () => by(f.render(), 'aria-label', 'insertStdout').props.onClick({ nativeEvent: { isTrusted: true } });
@@ -417,11 +417,9 @@ test('a revision shows its original title and its own separate, unapproved comma
   const nodes = f.render();
   assert.ok(nodes.some(node => node.children.includes('revision')));
   assert.ok(nodes.some(node => node.type === 'summary' && node.children.includes('other')));
-  by(nodes, 'aria-expanded', false).props.onClick();
-  const expanded = f.render();
-  assert.ok(expanded.some(node => node.children.includes('revisedFrom') && node.children.includes(f.proposal.title)));
-  assert.equal(by(expanded, 'aria-label', 'command').children[0], 'printf fixed');
-  assert.ok(by(expanded, 'aria-label', 'run'));
+  assert.ok(nodes.some(node => node.children.includes('revisedFrom') && node.children.includes(f.proposal.title)));
+  assert.equal(by(nodes, 'aria-label', 'command').children[0], 'printf fixed');
+  assert.ok(by(nodes, 'aria-label', 'run'));
   assert.deepEqual(f.calls, []);
 });
 

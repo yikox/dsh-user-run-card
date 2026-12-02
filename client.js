@@ -3,7 +3,9 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
   const zh = {
     panel: '运行请求', pending: '待运行', busy: '等会话空闲后再运行', other: '其他运行请求', dismissed: '未运行', replaced: '已被新请求替换',
     executor: '执行器', workdir: '目录', script: '脚本', command: '命令',
-    scope: '工作区沙箱 · 不限时', run: '运行', rerun: '重跑', stop: '停止', stopping: '正在停止', cancel: '不运行',
+    'bash-sandbox': 'Bash（沙箱）', bash: 'Bash', lastExecutor: '上次执行器',
+    bashHint: '无沙箱，仅在会话已开启「完全权限」时可运行。',
+    scope: '不限时', run: '运行', rerun: '重跑', stop: '停止', stopping: '正在停止', cancel: '不运行',
     remove: '删除运行请求', removeHint: '从列表删除，保留会话记录', removing: '正在删除', removeError: '未能确认删除，请刷新查看或重试。',
     submitting: '提交中', unknown: '状态待确认', previewOnly: '仅查看',
     'wrong-preset': '请在「协作编辑（只改不测）」中运行。', 'stale-attempt': '运行状态已变化，请查看当前卡片。',
@@ -12,7 +14,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     requestUnavailable: '运行请求暂不可用，未启动。', 'read-only': '当前会话为只读，未启动。',
     exitCode: '退出码', signal: '信号', stdout: '标准输出', stderr: '错误输出', truncated: '仅保留末尾输出。',
     output: '输出', waitingOutput: '等待输出…', emptyOutput: '无输出',
-    sendResult: '本次运行结束后自动发送结果给 AI', sendResultHint: '只在确认本次输出可发送时勾选。',
+    syncResult: '同步结果给 AI', sendResult: '本次运行结束后自动发送结果给 AI', sendResultHint: '只在确认本次输出可发送时勾选。',
     autoSendUnconfirmed: '未能确认自动发送，请先查看会话，再按需手动发送。',
     cardRunning: '运行卡执行中', cardFinished: '运行卡已结束',
     insertStdout: '将标准输出填入输入框', insertStderr: '将错误输出填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
@@ -25,7 +27,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     interrupted: '已中断，未自动重跑', unavailable: '未能启动或取得结果', 'sandbox-denied': '沙箱拒绝了操作，未提权',
     'script-changed': '脚本已变化、无法读取或不在工作区，请重新准备一张卡。',
     'outside-workspace': '工作目录不在当前工作区或已不可用，请重新准备。',
-    'workspace-changed': '工作区或权限已变化，请重新准备。', 'workspace-write-required': '本卡仅支持「工作区内修改」权限。',
+    'workspace-changed': '工作区或权限已变化，请重新准备。',
+    'full-access-required': '会话未授权「完全权限」，没有运行无沙箱 Bash。',
+    'executor-required': '请在卡片上重新选择执行器后运行。',
+    'executor-unavailable': '未能使用所选的 Bash 执行器，没有运行。',
     'session-busy': '会话正忙，空闲后再点运行。',
     'sandbox-unavailable': '未能建立符合要求的沙箱，没有运行。', 'access-denied': '此连接没有运行权限。',
     'invalid-run': '运行内容不合法，没有运行。', refused: '运行请求被拒绝。',
@@ -33,7 +38,9 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
   const en = {
     panel: 'Run request', pending: 'Ready', busy: 'Wait for this conversation to be idle', other: 'Other run requests', dismissed: 'Not run', replaced: 'Replaced by another request',
     executor: 'Executor', workdir: 'Directory', script: 'Script', command: 'Command',
-    scope: 'Workspace sandbox · no time limit', run: 'Run', rerun: 'Run again', stop: 'Stop', stopping: 'Stopping', cancel: 'Do not run',
+    'bash-sandbox': 'Bash (sandboxed)', bash: 'Bash', lastExecutor: 'Last executor',
+    bashHint: 'No sandbox. Requires Full access for this session.',
+    scope: 'No time limit', run: 'Run', rerun: 'Run again', stop: 'Stop', stopping: 'Stopping', cancel: 'Do not run',
     remove: 'Delete run request', removeHint: 'Remove from the list, keep the session record', removing: 'Removing', removeError: 'Removal could not be confirmed. Refresh or try again.',
     submitting: 'Submitting', unknown: 'Status unconfirmed', previewOnly: 'Review only',
     'wrong-preset': 'Run this card in the collaborative editor preset.', 'stale-attempt': 'The run changed. Check the current card.',
@@ -42,7 +49,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     requestUnavailable: 'The request is unavailable. Nothing started.', 'read-only': 'The session is read-only. Nothing started.',
     exitCode: 'Exit code', signal: 'Signal', stdout: 'Standard output', stderr: 'Standard error', truncated: 'Only the tail of the output is shown.',
     output: 'Output', waitingOutput: 'Waiting for output…', emptyOutput: 'No output',
-    sendResult: 'Automatically send this run’s result to AI', sendResultHint: 'Only check this if the output is safe to share.',
+    syncResult: 'Send result to AI', sendResult: 'Automatically send this run’s result to AI', sendResultHint: 'Only check this if the output is safe to share.',
     autoSendUnconfirmed: 'Automatic delivery could not be confirmed. Check the conversation before sending manually.',
     cardRunning: 'Run card in progress', cardFinished: 'Run card finished',
     insertStdout: 'Add standard output to the prompt', insertStderr: 'Add standard error to the prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
@@ -55,7 +62,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     interrupted: 'Interrupted; not retried', unavailable: 'Could not start or retrieve the result', 'sandbox-denied': 'Sandbox denied the operation; no escalation',
     'script-changed': 'The script changed, is unreadable, or is outside the workspace. Ask for a new card.',
     'outside-workspace': 'The directory is outside the workspace or no longer available. Ask for a new card.',
-    'workspace-changed': 'The workspace or permissions changed. Ask for a new card.', 'workspace-write-required': 'This card requires workspace-write mode.',
+    'workspace-changed': 'The workspace or permissions changed. Ask for a new card.',
+    'full-access-required': 'Unsandboxed Bash did not run. This session does not have Full access.',
+    'executor-required': 'Select an executor on this card before running.',
+    'executor-unavailable': 'The selected Bash executor is unavailable. Nothing ran.',
     'session-busy': 'Wait until the session is idle, then click Run.',
     'sandbox-unavailable': 'Could not establish a suitable sandbox. Nothing ran.', 'access-denied': 'This connection has no permission to run.',
     'invalid-run': 'Invalid run details. Nothing ran.', refused: 'The run request was refused.',
@@ -84,7 +94,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 .dsh-run-icon { width:28px; height:28px; flex:none; padding:0; color:var(--dsw-alias-label-primary); }
 .dsh-run-icon:not(:disabled):hover { background:var(--dsw-alias-hover-l1,var(--dsw-alias-border-l1)); }
 .dsh-run-icon:disabled { cursor:default; color:var(--dsw-alias-label-tertiary); }
-.dsh-run-toggle:focus-visible,.dsh-run-icon:focus-visible,.dsh-run-output > summary:focus-visible,.dsh-run-other > summary:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
+.dsh-run-toggle:focus-visible,.dsh-run-icon:focus-visible,.dsh-run-output > summary:focus-visible,.dsh-run-code > summary:focus-visible,.dsh-run-other > summary:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
 .dsh-run-spin { animation:dsh-run-spin 0.85s linear infinite; }
 @keyframes dsh-run-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { .dsh-run-spin { animation:none; } }
@@ -97,7 +107,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 .dsh-run-content pre { margin:4px 0 8px; padding:6px 8px; border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-sm); white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; }
 .dsh-run-content b { font-weight:500; }
 .dsh-run-output { margin:4px 0 0; border-top:1px solid var(--dsw-alias-border-l1); }
-.dsh-run-output > summary { padding:4px 0; cursor:pointer; color:var(--dsw-alias-label-secondary); }
+.dsh-run-output > summary,.dsh-run-code > summary { padding:4px 0; cursor:pointer; color:var(--dsw-alias-label-secondary); }
 .dsh-run-output p { margin:0 0 4px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-stream-wrap { position:relative; margin:4px 0 8px; }
 .dsh-run-output .dsh-run-stream { margin:0; max-height:min(21vh,168px); overflow:auto; overflow-anchor:none; }
@@ -109,7 +119,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
 .dsh-run-terminal-keys { display:grid; gap:4px; margin-top:5px; }
 .dsh-run-terminal-keys textarea { box-sizing:border-box; width:100%; resize:none; padding:6px 8px; color:inherit; background:transparent; border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-sm); font:inherit; }
 .dsh-run-tag { flex:none; font-size:11px; color:var(--dsw-alias-label-tertiary); }
-.dsh-run-send-result { display:flex; align-items:center; gap:6px; width:fit-content; margin:6px 0; }
+.dsh-run-options { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; margin:4px 0 2px; font-size:12px; }
+.dsh-run-options label { display:inline-flex; align-items:center; gap:6px; }
+.dsh-run-options select { font:inherit; color:inherit; background:var(--dsw-specific-menu); border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-sm); }
+.dsh-run-executor-hint { flex-basis:100%; color:var(--dsw-alias-label-secondary); }
 .dsh-run-send-result input { margin:0; flex:none; }
 .dsh-run-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-other { border-top:1px solid var(--dsw-alias-border-l1); max-height:min(44vh,380px); overflow:auto; }
@@ -120,6 +133,8 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
   const DOCK = 'conversation.input.dock';
   const ACTION = 'user_run';
   const PRESET = 'collaborative-editor';
+  const SANDBOX_EXECUTOR = 'bash-sandbox';
+  const isExecutor = value => value === SANDBOX_EXECUTOR || value === 'bash';
   const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied', 'terminal-unavailable']);
   const svg = (variant, ...children) => h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true, 'data-run-icon': variant }, ...children);
   const playIcon = () => svg('play', h('path', { d: 'M5 3.5 13 8 5 12.5Z', fill: 'currentColor' }));
@@ -247,16 +262,18 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       error ? h('small', { role: 'status' }, t(error)) : null);
   }
 
-  function TerminalPane({ proposal, run, busy, send, appendOutput, t }) {
+  function TerminalPane({ proposal, run, busy, send, appendOutput, open, setOpen, t }) {
     const active = isActive(run.phase);
     const text = active ? run.data.liveOutput?.stdout : run.data.stdout;
     const truncated = active ? run.data.liveOutput?.truncated : run.data.truncated;
     const enabled = !!send && run.canStop && run.data.terminalReady === true && !busy && run.auxiliary !== 'stopping';
-    return h('div', { className: 'dsh-run-output', 'data-run-terminal': '' },
-      text ? h(OutputText, { channel: 'terminal', text, appendOutput: active ? undefined : appendOutput, t })
-        : h('p', null, t(run.spinning ? 'waitingOutput' : 'emptyOutput')),
-      truncated ? h('p', null, t('truncated')) : null,
-      active ? h(TerminalInput, { callId: proposal.callId, attempt: run.attempt, send, enabled, t }) : null);
+    return h('details', { className: 'dsh-run-output', 'data-run-terminal': '', open, onToggle: event => setOpen(event.currentTarget.open) },
+      h('summary', null, t('terminal')), open ? [
+        text ? h(OutputText, { key: 'text', channel: 'terminal', text, appendOutput: active ? undefined : appendOutput, t })
+          : h('p', { key: 'empty' }, t(run.spinning ? 'waitingOutput' : 'emptyOutput')),
+        truncated ? h('p', { key: 'truncated' }, t('truncated')) : null,
+        active ? h(TerminalInput, { key: 'keys', callId: proposal.callId, attempt: run.attempt, send, enabled, t }) : null,
+      ] : null);
   }
 
   const unavailableReasons = new Set(['unknown', 'unavailable', 'not-live-root', 'closing']);
@@ -276,11 +293,12 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     return observed;
   }
 
-  function useRunActions({ proposal, decision, agentBusy, send, revealOutput, executionAvailable }) {
+  function useRunActions({ proposal, decision, agentBusy, send, executionAvailable }) {
     const { callId, action } = proposal;
     const [submission, setSubmission] = useState(null);
     const [other, setOther] = useState(null);
     const [sendResultAttempt, setSendResultAttempt] = useState(null);
+    const [executorChoice, setExecutorChoice] = useState(null);
     // Refs close the double-click window before React renders. The next attempt has a new key.
     const submitGate = useRef(null);
     const otherGate = useRef(null);
@@ -298,7 +316,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     const canUseCard = !spinning && !unconfirmed && waiting?.state !== 'requesting';
     const removing = other?.attempt === attempt && other.status === 'removing';
     const showRun = executionAvailable && !spinning && !unconfirmed && (pending || rerunnable);
-    const canRun = showRun && canUseCard && !removing && !agentBusy;
+    const canConfigure = showRun && canUseCard && !removing;
+    const canRun = canConfigure && !agentBusy;
+    const suggested = isExecutor(proposal.details.executor) ? proposal.details.executor : SANDBOX_EXECUTOR;
+    const executor = executorChoice?.attempt === attempt ? executorChoice.value : suggested;
     const sendResult = sendResultAttempt === attempt;
     const canDismiss = canUseCard && pending;
     const canRemove = canUseCard && final;
@@ -308,19 +329,20 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       : unconfirmed ? 'unconfirmed' : phase ?? (executionAvailable ? 'pending' : 'previewOnly');
     const status = auxiliary ?? (unconfirmed ? 'unknown' : waiting?.notice ?? visiblePhase);
     const data = spinning && !isActive(phase) ? {} : current?.data ?? {};
+    const actualExecutor = spinning && !isActive(phase) ? waiting?.executor : data.executor;
     const matches = receipt => receipt?.callId === callId && receipt.action === action;
 
     async function submit(verb, event) {
       if (!event.nativeEvent?.isTrusted || (verb === 'run' ? !canRun : !canDismiss)
         || (submitGate.current && submitGate.current.attempt >= attempt)) return;
-      const marker = { attempt, verb };
+      const marker = verb === 'run' ? { attempt, verb, executor } : { attempt, verb };
       submitGate.current = marker;
       let payload;
       if (verb === 'run') {
         if (!pending) payload = { attempt };
+        if (executorChoice?.attempt === attempt || suggested !== SANDBOX_EXECUTOR) payload = { ...payload, executor };
         if (sendResult) payload = { ...payload, sendResult: true };
         setSendResultAttempt(null);
-        revealOutput();
       }
       setSubmission({ ...marker, state: 'requesting' });
       const markUnconfirmed = code => {
@@ -373,11 +395,18 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     }
 
     function changeSendResult(event) {
-      if (canRun && event.nativeEvent?.isTrusted) setSendResultAttempt(event.currentTarget.checked ? attempt : null);
+      if (canConfigure && event.nativeEvent?.isTrusted) setSendResultAttempt(event.currentTarget.checked ? attempt : null);
+    }
+
+    function changeExecutor(event) {
+      if (!canConfigure || !event.nativeEvent?.isTrusted) return;
+      const value = event.currentTarget.value;
+      if (isExecutor(value)) setExecutorChoice({ attempt, value });
     }
 
     return { phase, pending, visiblePhase, status, spinning, unconfirmed, executionAvailable, canDismiss, canRun,
-      showRun, sendResult, changeSendResult, canRemove, canStop, auxiliary, attempt, final,
+      showRun, canConfigure, executor, actualExecutor, changeExecutor, sendResult, changeSendResult,
+      canRemove, canStop, auxiliary, attempt, final,
       errorCode: waiting?.errorCode, data, submit, control };
   }
 
@@ -394,19 +423,30 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       event => void run.control('remove', event), removeIcon()) : null];
   }
 
-  function RunDetails({ id, expanded, proposal, revisedFrom, run, busy, terminalSend, outputOpen, setOutputOpen, appendOutput, t }) {
+  function RunOptions({ run, t }) {
+    return h('div', { className: 'dsh-run-options' },
+      run.showRun ? h('label', null, t('executor'), h('select', { value: run.executor, disabled: !run.canConfigure, onChange: run.changeExecutor },
+        h('option', { value: SANDBOX_EXECUTOR }, t(SANDBOX_EXECUTOR)), h('option', { value: 'bash' }, t('bash'))))
+        : h('span', null, t('executor'), ': ', t(run.actualExecutor ?? (run.final ? SANDBOX_EXECUTOR : run.executor))),
+      run.showRun ? h('label', { className: 'dsh-run-send-result', title: t('sendResultHint') },
+        h('input', { type: 'checkbox', 'aria-label': t('sendResult'), checked: run.sendResult, disabled: !run.canConfigure, onChange: run.changeSendResult }),
+        t('syncResult')) : null,
+      run.showRun && run.executor === 'bash' ? h('small', { className: 'dsh-run-executor-hint' }, t('bashHint')) : null);
+  }
+
+  function RunDetails({ id, expanded, proposal, revisedFrom, run, busy, terminalSend, viewAttempt, codeOpen, setCodeOpen,
+    outputOpen, setOutputOpen, appendOutput, t }) {
     const { workdir, command, scriptPath } = proposal.details;
     const { phase, pending, unconfirmed, canDismiss, data, errorCode } = run;
     return h('div', { id, className: 'dsh-run-content', hidden: !expanded }, expanded ? [
       h('div', { key: 'inputs', className: 'dsh-run-inputs' },
-        h('span', null, t('executor'), ': ', h('code', { dir: 'ltr' }, 'Bash')),
         h('span', null, t('workdir'), ': ', h('code', { dir: 'ltr' }, workdir)),
         typeof scriptPath === 'string' ? h('span', null, t('script'), ': ', h('code', { dir: 'ltr' }, scriptPath)) : null),
-      h('pre', { key: 'command', dir: 'ltr', 'aria-label': t('command') }, command),
+      h('details', { key: 'command-' + viewAttempt, className: 'dsh-run-code', open: codeOpen,
+        onToggle: event => setCodeOpen(event.currentTarget.open) },
+        h('summary', null, t('command')), codeOpen ? h('pre', { dir: 'ltr', 'aria-label': t('command') }, command) : null),
       revisedFrom ? h('div', { key: 'revisedFrom' }, t('revisedFrom'), ': ', revisedFrom.title) : null,
-      run.showRun ? h('label', { key: 'sendResult', className: 'dsh-run-send-result', title: t('sendResultHint') },
-        h('input', { type: 'checkbox', checked: run.sendResult, disabled: !run.canRun, onChange: run.changeSendResult }),
-        t('sendResult')) : null,
+      run.final && run.showRun ? h('div', { key: 'lastExecutor' }, t('lastExecutor'), ': ', t(run.actualExecutor ?? SANDBOX_EXECUTOR)) : null,
       pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, t(run.executionAvailable ? 'scope' : 'wrong-preset'),
         canDismiss ? h('button', { type: 'button', onClick: event => void run.submit('dismiss', event) }, t('cancel')) : null) : null,
       unconfirmed ? h('p', { key: 'unconfirmed' }, t('unknownHelp')) : null,
@@ -415,25 +455,26 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
       data.autoSendUnconfirmed === true ? h('p', { key: 'autoSendUnconfirmed', role: 'status' }, t('autoSendUnconfirmed')) : null,
       run.spinning || run.final ? proposal.details.interactive === true
-        ? h(TerminalPane, { key: 'terminal-' + run.attempt, proposal, run, busy, send: terminalSend, appendOutput, t })
-        : h(OutputPane, { key: 'output-' + run.attempt, data: isActive(phase) ? data.liveOutput : data,
+        ? h(TerminalPane, { key: 'terminal-' + viewAttempt, proposal, run, busy, send: terminalSend, appendOutput, open: outputOpen, setOpen: setOutputOpen, t })
+        : h(OutputPane, { key: 'output-' + viewAttempt, data: isActive(phase) ? data.liveOutput : data,
           appendOutput, open: outputOpen, setOpen: setOutputOpen, spinning: run.spinning, t }) : null,
     ] : null);
   }
 
-  function RunRow({ proposal, decision, revisedFrom, agentBusy, send, appendOutput, t, executionAvailable = false }) {
+  function RunRow({ proposal, decision, revisedFrom, agentBusy, send, appendOutput, t, primary = false, executionAvailable = false }) {
     const controls = useId();
-    const [expanded, setExpanded] = useState(isActive(decision?.phase));
-    const [outputOpen, setOutputOpen] = useState(true);
-    const run = useRunActions({ proposal, decision, agentBusy, send, executionAvailable, revealOutput() {
-      setExpanded(true);
-      setOutputOpen(true);
-    } });
+    const [panes, setPanes] = useState(null);
+    const run = useRunActions({ proposal, decision, agentBusy, send, executionAvailable });
+    const viewAttempt = run.spinning && !isActive(run.phase) ? run.attempt + 1 : run.attempt;
+    const choices = panes?.attempt === viewAttempt ? panes : undefined;
+    const expanded = choices?.expanded ?? (run.spinning || (primary && (run.pending || run.final)));
+    const codeOpen = choices?.code ?? (!run.spinning && !FINISHED_PHASES.has(run.phase));
+    const setPane = (name, open) => setPanes(previous => ({ ...(previous?.attempt === viewAttempt ? previous : { attempt: viewAttempt }), [name]: open }));
     if (run.phase === 'removed') return null;
     return h('section', { className: 'dsh-run-row', 'data-user-run-card': '', 'data-run-phase': run.visiblePhase, 'aria-busy': run.spinning },
       h('div', { className: 'dsh-run-head' },
         h('button', { type: 'button', className: 'dsh-run-toggle', 'aria-expanded': expanded, 'aria-controls': controls,
-          onClick: () => setExpanded(value => !value) },
+          onClick: () => setPane('expanded', !expanded) },
           h('span', { className: 'dsh-run-title', title: proposal.title }, proposal.title),
           revisedFrom ? h('span', { className: 'dsh-run-tag' }, t('revision')) : null,
           proposal.details.interactive === true ? h('span', { className: 'dsh-run-tag' }, t('interactive')) : null,
@@ -441,8 +482,10 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
           h('span', { className: 'dsh-run-phase', role: 'status' }, t(run.status)),
           h('span', { className: 'dsh-run-chevron' }, chevronIcon(expanded))),
         h(RowAction, { run, agentBusy, t })),
-      h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, busy: agentBusy,
-        terminalSend: executionAvailable ? send : undefined, outputOpen, setOutputOpen, appendOutput, t }));
+      h(RunOptions, { run, t }),
+      h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, busy: agentBusy, viewAttempt, codeOpen,
+        setCodeOpen: value => setPane('code', value), outputOpen: choices?.output ?? true, setOutputOpen: value => setPane('output', value),
+        terminalSend: executionAvailable ? send : undefined, appendOutput, t }));
   }
 
   function RunHistory({ history, row, t }) {
@@ -465,7 +508,7 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
     if (!primary) return all.length ? h('style', null, STYLE) : null;
     const history = proposals.filter(p => p !== primary);
     const row = proposal => h(RunRow, { key: proposal.callId, proposal, decision: decisions[proposal.callId], agentBusy,
-      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, executionAvailable });
+      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, primary: proposal === primary, executionAvailable });
     return h('section', { 'data-user-run-dock': '', 'aria-label': t('panel') },
       h('style', null, STYLE), row(primary), history.length ? h(RunHistory, { history, row, t }) : null);
   }
@@ -510,8 +553,8 @@ window.__ModuleLoader__.load({ id: 'dsh-user-run-card', factory: require => {
           const binding = ctx.sessions.binding(sessionId);
           return {
             async send(callId, verb, payload) {
-              // Terminal input and opt-in delivery both belong to the exact session binding that rendered the control.
-              if ((verb === 'terminal-input' || (verb === 'run' && payload?.sendResult === true))
+              // Runs and terminal input belong to the exact session binding that rendered the control.
+              if ((verb === 'terminal-input' || verb === 'run')
                 && (!binding || ctx.sessions.binding(sessionId) !== binding)) return { status: 'refused', reason: 'stale-attempt' };
               // Typert expects the optional payload to occupy its own argument slot.
               const result = await ctx.remote.actionCards.act(sessionId, callId, verb, payload);

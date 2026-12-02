@@ -63,7 +63,7 @@ test('a user action in the editor runs the reviewed text in a narrower sandbox w
   assert.equal(spec.timeoutMs, 60000); // A host diagnostic value, not an armed deadline.
   assert.equal(spec.signal.aborted, false);
   assert.deepEqual(spec.sandboxPolicy, { mode: 'workspace-write', workspaceRoot: f.root, additionalWritableRoots: [] });
-  assert.deepEqual(f.decisions['card-1'].data, { attempt: 1, exitCode: 0, signal: null, stdout: 'hello\n', stderr: '', truncated: false });
+  assert.deepEqual(f.decisions['card-1'].data, { attempt: 1, executor: 'bash-sandbox', exitCode: 0, signal: null, stdout: 'hello\n', stderr: '', truncated: false });
 });
 
 test('concurrent clicks, repetition after success and restart never launch the card twice', async t => {
@@ -99,15 +99,18 @@ test('file cards compare the exact UTF-8 script and do not execute a changed or 
   assert.equal(f.specs[0].command, command);
 });
 
-test('read-only, full access, and outside directories fail closed', async t => {
+test('an ordinary Bash choice never widens session permissions, and both executors require a workspace directory', async t => {
   const f = await fixture(t);
+  const bash = { executor: 'bash' };
   f.policy.mode = 'read-only';
-  assert.equal((await f.click()).reason, 'workspace-write-required');
-  f.policy.mode = 'danger-full-access';
-  assert.equal((await f.click()).reason, 'workspace-write-required');
+  assert.equal((await f.click()).reason, 'read-only');
+  assert.equal((await f.click(f.proposal, 'run', bash)).reason, 'read-only');
   f.policy.mode = 'workspace-write';
+  assert.equal((await f.click(f.proposal, 'run', bash)).reason, 'full-access-required');
   const p = { ...f.proposal, details: { ...f.proposal.details, workdir: '/' } };
   assert.equal((await f.click(p)).decision.phase, 'outside-workspace');
+  f.policy.mode = 'danger-full-access';
+  assert.equal((await f.click({ ...p, callId: 'outside' }, 'run', bash)).decision.phase, 'outside-workspace');
   assert.equal(f.specs.length, 0);
 });
 
@@ -117,7 +120,7 @@ test('rejects a non-confining executor, invisible controls and sandbox widening'
   assert.equal(isDraft({ ...f.proposal.details, sandbox_permissions: 'danger-full-access' }), false);
   assert.equal(isDraft({ ...f.proposal.details, workdir: join(f.root, 'a') + '/..' }), false);
   f.ctx.shell.sandboxMode = undefined;
-  assert.equal((await f.click()).reason, 'workspace-write-required');
+  assert.equal((await f.click()).reason, 'sandbox-unavailable');
   f.ctx.shell.sandboxMode = 'workspace-write';
   f.ctx.shell.resolve = req => ({ ...req, sandboxPolicy: { ...req.sandboxPolicy, mode: 'danger-full-access' } });
   assert.equal((await f.click()).reason, 'sandbox-unavailable');
@@ -231,15 +234,15 @@ test('stdout and stderr reach the card before exit, without duplicate samples or
   stdout.text = 'first\n';
   t.mock.timers.tick(400);
   assert.equal(f.decisions[callId].phase, 'running');
-  assert.deepEqual(f.decisions[callId].data, { attempt: 1, liveOutput: { stdout: 'first\n', stderr: '', truncated: false } });
+  assert.deepEqual(f.decisions[callId].data, { attempt: 1, executor: 'bash-sandbox', liveOutput: { stdout: 'first\n', stderr: '', truncated: false } });
   t.mock.timers.tick(800);
   assert.deepEqual(f.order, ['running', 'spawn', 'running']);
   stdout.text = 'first\nsecond\n';
   stderr.text = 'warning\u001b\n';
   stderr.lossy = true;
   t.mock.timers.tick(400);
-  assert.deepEqual(f.decisions[callId].data, { attempt: 1, liveOutput: { stdout: 'first\nsecond\n', stderr: 'warning\n', truncated: true } });
-  assert.deepEqual(f.runner.kind.statusFields, ['attempt', 'exitCode', 'signal', 'truncated']);
+  assert.deepEqual(f.decisions[callId].data, { attempt: 1, executor: 'bash-sandbox', liveOutput: { stdout: 'first\nsecond\n', stderr: 'warning\n', truncated: true } });
+  assert.deepEqual(f.runner.kind.statusFields, ['attempt', 'executor', 'exitCode', 'signal', 'truncated']);
   assert.equal((await f.click()).decision.phase, 'running');
   assert.equal(f.specs.length, 1);
   finish({ exitCode: 2, stdout: { text: 'first\nsecond\nlast\n' }, stderr: { text: stderr.text, truncated: true } });
@@ -247,7 +250,7 @@ test('stdout and stderr reach the card before exit, without duplicate samples or
   stdout.text = 'not observed after exit';
   t.mock.timers.tick(2000);
   assert.deepEqual(f.order, ['running', 'spawn', 'running', 'running', 'failed']);
-  assert.deepEqual(f.decisions[callId].data, { attempt: 1, exitCode: 2, signal: null, stdout: 'first\nsecond\nlast\n', stderr: 'warning\n', truncated: true });
+  assert.deepEqual(f.decisions[callId].data, { attempt: 1, executor: 'bash-sandbox', exitCode: 2, signal: null, stdout: 'first\nsecond\nlast\n', stderr: 'warning\n', truncated: true });
 });
 
 test('terminal redraws overwrite a line without deduplicating ordinary logs', () => {

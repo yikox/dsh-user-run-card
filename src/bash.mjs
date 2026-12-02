@@ -3,6 +3,12 @@ import { open, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, normalize, relative, sep } from 'node:path';
 import { renderTerminalText } from './terminal-output.mjs';
 
+export const SANDBOX_EXECUTOR = 'bash-sandbox';
+export const isExecutor = value => value === SANDBOX_EXECUTOR || value === 'bash';
+const allowsExecutor = (mode, executor) => executor === SANDBOX_EXECUTOR
+  ? mode === 'workspace-write' || mode === 'danger-full-access'
+  : executor === 'bash' && mode === 'danger-full-access';
+
 const COMMAND_BYTES = 16384;
 const OUTPUT_CHARS = 8192;
 const LIVE_OUTPUT_MS = 400;
@@ -16,9 +22,10 @@ function reviewedPath(s) {
 
 export function isDraft(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (Object.keys(value).some(key => !['workdir', 'command', 'scriptPath', 'revises', 'interactive'].includes(key))) return false;
+  if (Object.keys(value).some(key => !['workdir', 'command', 'scriptPath', 'revises', 'interactive', 'executor'].includes(key))) return false;
   return reviewedPath(value.workdir) && typeof value.command === 'string' && value.command.trim() !== ''
     && !CONTROLS.test(value.command) && Buffer.byteLength(value.command, 'utf8') <= COMMAND_BYTES
+    && (value.executor === undefined || isExecutor(value.executor))
     && (value.interactive === undefined || value.interactive === true)
     && (value.scriptPath === undefined || reviewedPath(value.scriptPath))
     && (value.revises === undefined || (typeof value.revises === 'string'
@@ -52,12 +59,15 @@ async function matchesScript(details, root) {
 }
 
 // Recheck the workspace policy after the file reads, and never inherit extra write roots.
-export async function prepareSandbox(shell, draft, readPolicy) {
-  const policy = readPolicy();
-  if (!shell.sandboxMode || policy.mode !== 'workspace-write' || !reviewedPath(policy.workspaceRoot)) return 'workspace-write-required';
+export async function prepareRunPolicy(shell, draft, executor, readPolicy) {
+  const { mode, workspaceRoot } = readPolicy();
+  if (mode === 'read-only') return 'read-only';
+  if (!allowsExecutor(mode, executor)) return 'full-access-required';
+  if (executor === SANDBOX_EXECUTOR && !shell.sandboxMode) return 'sandbox-unavailable';
+  if (!reviewedPath(workspaceRoot)) return 'outside-workspace';
   let root;
   try {
-    root = await realpath(policy.workspaceRoot);
+    root = await realpath(workspaceRoot);
     if (!inWorkspace(draft.workdir, root) || await realpath(draft.workdir) !== draft.workdir
       || !(await stat(draft.workdir)).isDirectory()) return 'outside-workspace';
   } catch {
@@ -71,15 +81,15 @@ export async function prepareSandbox(shell, draft, readPolicy) {
     }
   }
   const latest = readPolicy();
-  if (latest.mode !== 'workspace-write' || latest.workspaceRoot !== policy.workspaceRoot) return 'workspace-changed';
-  return { mode: 'workspace-write', workspaceRoot: root, additionalWritableRoots: [] };
+  if (latest.mode !== mode || latest.workspaceRoot !== workspaceRoot) return 'workspace-changed';
+  return { mode: executor === SANDBOX_EXECUTOR ? 'workspace-write' : 'danger-full-access', workspaceRoot: root, additionalWritableRoots: [] };
 }
 
 export function resolveReviewedRun(shell, draft, sandboxPolicy, signal) {
   const { command, workdir } = draft;
   const spec = shell.resolve({ command, workdir, onExpiry: 'none', dshEnv: {}, sandboxPolicy, signal });
   if (spec.workdir !== workdir || spec.command !== command || spec.onExpiry !== 'none' || spec.signal !== signal
-    || spec.sandboxPolicy?.mode !== 'workspace-write' || spec.sandboxPolicy.workspaceRoot !== sandboxPolicy.workspaceRoot
+    || spec.sandboxPolicy?.mode !== sandboxPolicy.mode || spec.sandboxPolicy.workspaceRoot !== sandboxPolicy.workspaceRoot
     || spec.sandboxPolicy.additionalWritableRoots?.length !== 0) return undefined;
   return spec;
 }

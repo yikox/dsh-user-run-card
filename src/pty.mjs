@@ -36,15 +36,19 @@ export function terminalInput(payload) {
 
 // This is a PTY for one reviewed command, not an unrestricted sidebar shell.
 export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy, signal, { current, ready, output, onError }) {
-  if (!sandbox?.confine || !subprocess?.spawnTerminal || !subprocess?.terminalEnvironment) return { phase: 'terminal-unavailable' };
+  if (!subprocess?.spawnTerminal || !subprocess?.terminalEnvironment) return { phase: 'terminal-unavailable' };
   const { platform } = await subprocess.terminalEnvironment(signal);
   if (platform !== 'posix') return { phase: 'terminal-unavailable' };
   const argv = [BASH, '--noprofile', '--norc', '-p', '-c', draft.command];
-  const confined = await sandbox.confine(argv, policy, signal);
-  if (confined?.enforcement !== 'full' || !Array.isArray(confined.argv) || confined.argv.length <= argv.length
-    || !argv.every((arg, index) => confined.argv[confined.argv.length - argv.length + index] === arg)) {
-    return { phase: 'terminal-unavailable' };
-  }
+  let launchArgv = argv;
+  if (policy.mode === 'workspace-write') {
+    const confined = await sandbox?.confine?.(argv, policy, signal);
+    if (confined?.enforcement !== 'full' || !Array.isArray(confined.argv) || confined.argv.length <= argv.length
+      || !argv.every((arg, index) => confined.argv[confined.argv.length - argv.length + index] === arg)) {
+      return { phase: 'terminal-unavailable' };
+    }
+    launchArgv = confined.argv;
+  } else if (policy.mode !== 'danger-full-access') return { phase: 'terminal-unavailable' };
   const { default: { Terminal } } = await import('@xterm/headless');
   signal.throwIfAborted();
   if (!current()) return { phase: 'workspace-changed' };
@@ -57,7 +61,7 @@ export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy
   };
   const close = () => stop ??= Promise.resolve().then(() => handle?.terminate());
   try {
-    handle = await subprocess.spawnTerminal({ argv: confined.argv, cwd: draft.workdir,
+    handle = await subprocess.spawnTerminal({ argv: launchArgv, cwd: draft.workdir,
       env: { BASH_ENV: '/dev/null', ENV: '/dev/null' }, cols: COLS, rows: ROWS, terminalType: 'xterm-256color', graceMs: 2000, signal });
     const done = handle.done.finally(() => { live = false; });
     // Await each parser write before reading the next chunk to apply stream backpressure.
