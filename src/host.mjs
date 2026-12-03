@@ -1,9 +1,19 @@
 import { z } from 'zod';
 import { isDraft } from './bash.mjs';
+import { queryWorkspace } from './bash-query.mjs';
 import { createRunCard } from './runner.mjs';
 
 export const name = 'user-run-card';
-export const inject = ['actionCards', 'agents', 'agentPresets', 'sandboxPolicy', 'shell', 'tools'];
+export const inject = ['actionCards', 'agents', 'agentPresets', 'fs', 'sandboxPolicy', 'shell', 'tools', 'workingDirectory'];
+
+const queryUsage = 'pwd, ls [-a] [directory], or cat <file>';
+const queryArgs = z.strictObject({
+  command: z.string().min(1).max(4096).describe('One read-only query: ' + queryUsage + '. Quote a path containing spaces.'),
+});
+const queryOutput = z.union([
+  z.strictObject({ status: z.literal('ok'), text: z.string(), truncated: z.boolean() }),
+  z.strictObject({ status: z.literal('refused'), reason: z.string() }),
+]);
 
 const nonnegativeInteger = z.number().refine(value => Number.isSafeInteger(value) && value >= 0);
 const managementArgs = z.strictObject({
@@ -48,7 +58,23 @@ export function apply(ctx) {
       const parsed = managementArgs.safeParse(args);
       return parsed.success ? runner.manage(parsed.data, exec) : { status: 'refused', reason: 'invalid-arguments' };
     },
-  }, { when: ({ agent }) => runner.canManage(agent) }), 'user-run-card: card management');
+  }, { when: ({ agent }) => runner.canUse(agent) }), 'user-run-card: card management');
+  ctx.effect(() => ctx.tools.register({
+    name: 'bash_query',
+    description: 'Read the current workspace without launching a shell. Supports ' + queryUsage
+      + ' only. Paths are relative to the conversation working directory or absolute within the workspace. '
+      + 'Use read for line ranges and grep/glob for searches. Build, install, test and scripts require a user run card.',
+    parameters: toolSchema(queryArgs),
+    output: { schema: toolSchema(queryOutput), render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+    async execute(args, { agent, parent, signal }) {
+      const unavailable = { status: 'refused', reason: 'Not available outside the live collaborative editor conversation.' };
+      if (parent !== undefined || signal.aborted || !runner.canUse(agent)) return unavailable;
+      const parsed = queryArgs.safeParse(args);
+      if (!parsed.success) return { status: 'refused', reason: 'Provide a single command of at most 4096 characters.' };
+      const result = await queryWorkspace(ctx, parsed.data.command, agent.session, signal);
+      return runner.canUse(agent) && !signal.aborted ? result : unavailable;
+    },
+  }, { when: ({ agent }) => runner.canUse(agent) }), 'user-run-card: read-only Bash queries');
   ctx.effect(() => ctx.tools.guard(runner.guard), 'user-run-card: enforce preset policy');
   ctx.on('agent/created', ({ agent }) => runner.recover(agent));
   ctx.on('agent/disposed', ({ agent }) => runner.stopAgent(agent));

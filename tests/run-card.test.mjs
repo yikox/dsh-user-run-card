@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import { isDraft } from '../src/bash.mjs';
 import { renderTerminalText } from '../src/terminal-output.mjs';
 import { createRunCard, ACTION } from '../src/runner.mjs';
+import { apply } from '../src/host.mjs';
 
 const success = { exitCode: 0, stdout: { text: 'hello\n' }, stderr: { text: '' } };
 
@@ -40,6 +41,104 @@ async function fixture(t, run = () => success, observed = {}) {
   proposals[proposal.callId] = proposal;
   return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click, setPreset: value => { preset = value; } };
 }
+
+async function queryFixture(t) {
+  const f = await fixture(t, () => assert.fail('queries must never execute a shell'));
+  const nested = join(f.root, 'nested');
+  await mkdir(nested);
+  const session = f.agent.session;
+  const signal = new AbortController().signal;
+  const registrations = new Map();
+  f.ctx.effect = effect => effect();
+  f.ctx.on = () => {};
+  f.ctx.agents.list = () => [f.agent];
+  f.ctx.actionCards.register = () => {};
+  f.ctx.tools = { guard() {}, register: (tool, options) => registrations.set(tool.name, { tool, options }) };
+  f.ctx.workingDirectory = { get: target => { assert.equal(target, session); return nested; } };
+  f.ctx.fs = {
+    async resolve(path, { cwd = f.root, signal } = {}) {
+      signal.throwIfAborted();
+      const target = resolve(cwd, path);
+      return await realpath(target).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return target;
+      });
+    },
+    contains(parent, child) {
+      const rel = relative(parent, child);
+      return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
+    },
+    processPath: target => target,
+    async stat(target, signal) {
+      signal.throwIfAborted();
+      const info = await stat(target);
+      return { type: info.isFile() ? 'file' : info.isDirectory() ? 'directory' : 'other' };
+    },
+    async listDir(target, signal) {
+      signal.throwIfAborted();
+      return (await readdir(target)).sort().map(name => ({ name }));
+    },
+    async readBytes(target, signal, maxBytes) {
+      const bytes = await readFile(target, { signal });
+      if (bytes.length > maxBytes) throw Object.assign(new Error('oversized'), { code: 'FS_TOO_LARGE' });
+      return bytes;
+    },
+  };
+  apply(f.ctx);
+  const { tool, options } = registrations.get('bash_query');
+  return { ...f, nested, query: (command, exec = {}) => tool.execute({ command }, { agent: f.agent, signal, ...exec }), advertised: agent => options.when({ agent }) };
+}
+
+test('the editor can query its working directory, list entries and read quoted text without a shell or card', async t => {
+  const f = await queryFixture(t);
+  await writeFile(join(f.nested, 'hello 世界.txt'), '你好，world\n');
+  await writeFile(join(f.nested, '.hidden'), 'hidden');
+  assert.equal(f.advertised(f.agent), true);
+  assert.deepEqual(await f.query('pwd'), { status: 'ok', text: f.nested + '\n', truncated: false });
+  assert.deepEqual(await f.query('ls'), { status: 'ok', text: 'hello 世界.txt\n', truncated: false });
+  assert.equal((await f.query('ls -a "."')).text, '.hidden\nhello 世界.txt\n');
+  assert.deepEqual(await f.query('cat "hello 世界.txt"'), { status: 'ok', text: '你好，world\n', truncated: false });
+  assert.equal((await f.query("cat '" + join(f.nested, '.hidden') + "'")).text, 'hidden');
+  assert.deepEqual(f.order, []);
+});
+
+test('the read-only query rejects unsupported commands without resolving paths, in every permission mode', async t => {
+  const f = await queryFixture(t);
+  f.ctx.fs.resolve = () => assert.fail('invalid commands must not access files');
+  for (const mode of ['read-only', 'workspace-write', 'danger-full-access']) {
+    f.policy.mode = mode;
+    for (const text of ['npm test', 'npm install', './build.sh', 'python -m venv .venv', 'cat file > output',
+      'cat file | other', 'ls && other', 'cat file\npwd', 'cat $HOME', 'cat *.txt', 'cat -n file', 'cat a b', 'pwd -P']) {
+      assert.equal((await f.query(text)).status, 'refused', text);
+    }
+  }
+  assert.deepEqual(f.order, []);
+});
+
+test('query access is limited to the live editor root, regular UTF-8 files and the resolved workspace', async t => {
+  const f = await queryFixture(t);
+  const outdoor = await mkdtemp(join(tmpdir(), 'dsh-query-outside-'));
+  t.after(() => rm(outdoor, { recursive: true, force: true }));
+  const outside = join(outdoor, 'outside.txt');
+  await writeFile(outside, 'not in the workspace');
+  await symlink(outside, join(f.nested, 'outside.txt'));
+  await writeFile(join(f.nested, 'large.txt'), 'x'.repeat(32769));
+  await writeFile(join(f.nested, 'binary.dat'), Buffer.from([0, 255]));
+  assert.match((await f.query('cat outside.txt')).reason, /outside the workspace/u);
+  assert.match((await f.query('cat "' + outside + '"')).reason, /outside the workspace/u);
+  assert.match((await f.query('cat .')).reason, /regular/u);
+  assert.match((await f.query('cat large.txt')).reason, /32 KiB/u);
+  assert.match((await f.query('cat binary.dat')).reason, /UTF-8/u);
+  assert.equal((await f.query('pwd', { parent: {} })).status, 'refused');
+  assert.equal((await f.query('pwd', { signal: AbortSignal.abort() })).status, 'refused');
+  f.setPreset('standard');
+  assert.equal(f.advertised(f.agent), false);
+  assert.equal((await f.query('pwd')).status, 'refused');
+  f.setPreset('collaborative-editor');
+  f.agent.session.header = { origin: 'subagent' };
+  assert.equal(f.advertised(f.agent), false);
+  assert.equal((await f.query('pwd')).status, 'refused');
+});
 
 test('proposal only, synthetic verb, and injected action payload do not start a process', async t => {
   const f = await fixture(t);

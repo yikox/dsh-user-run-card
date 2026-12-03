@@ -37,7 +37,7 @@ export function createRunCard(ctx, details) {
     && agent.session.header?.origin !== 'subagent';
   const readPolicy = agent => ctx.sandboxPolicy.resolve({ session: agent.session });
   const inEditor = agent => ctx.agentPresets.composedPreset(agent.ctx) === PRESET;
-  const canManage = agent => !closing && Boolean(isLiveRoot(agent)) && inEditor(agent);
+  const canUse = agent => !closing && Boolean(isLiveRoot(agent)) && inEditor(agent);
   const viewOf = agent => ctx.actionCards.view(agent.session);
   const decisionOf = (agent, callId) => own(viewOf(agent).decisions, callId);
   const logFailure = error => ctx.logger.warn('user-run-card could not settle a run: %s', errorName(error));
@@ -192,7 +192,7 @@ export function createRunCard(ctx, details) {
   }
 
   function manage({ action, callId, attempt, beforeTurn }, { agent, parent, signal }) {
-    if (parent !== undefined || signal.aborted || !canManage(agent)) return refused('not-available');
+    if (parent !== undefined || signal.aborted || !canUse(agent)) return refused('not-available');
     if (action === 'list' ? callId !== undefined || attempt !== undefined
       : callId === undefined || attempt === undefined || beforeTurn !== undefined) return refused('invalid-arguments');
     const { proposals, decisions } = viewOf(agent);
@@ -276,7 +276,7 @@ export function createRunCard(ctx, details) {
 
   return {
     kind,
-    canManage,
+    canUse,
     manage,
     guard(exec) {
       const { agent, name, arguments: args } = exec;
@@ -296,7 +296,7 @@ export function createRunCard(ctx, details) {
           }
         }
       } else if (inEditor(agent) && BLOCKED_TOOLS.has(name)) {
-        return 'This preset cannot run commands, click its own Run button, or dispatch execution. Offer a user run card instead.';
+        return 'This preset cannot use terminal execution, click its own Run button, or dispatch execution. Use bash_query for simple read-only queries; offer a user run card for commands that need execution.';
       }
       return undefined;
     },
