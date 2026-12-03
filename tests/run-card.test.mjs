@@ -86,6 +86,16 @@ async function queryFixture(t) {
   };
   apply(f.ctx);
   const { tool, options } = registrations.get('bash_query');
+  // Harness rejects unsupported JSON Schema keywords at plugin load time.
+  assert.deepEqual(tool.parameters.properties.command, {
+    type: 'string', description: 'One read-only query: pwd, ls [-a] [directory], or cat <file>. Quote a path containing spaces.',
+  });
+  assert.deepEqual(tool.output.schema, {
+    type: 'object', additionalProperties: false, required: ['status'], properties: {
+      status: { type: 'string', enum: ['ok', 'refused'] }, text: { type: 'string' },
+      truncated: { type: 'boolean' }, reason: { type: 'string' },
+    },
+  });
   return { ...f, nested, query: (command, exec = {}) => tool.execute({ command }, { agent: f.agent, signal, ...exec }), advertised: agent => options.when({ agent }) };
 }
 

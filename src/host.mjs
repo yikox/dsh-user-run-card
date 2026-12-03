@@ -8,12 +8,16 @@ export const inject = ['actionCards', 'agents', 'agentPresets', 'fs', 'sandboxPo
 
 const queryUsage = 'pwd, ls [-a] [directory], or cat <file>';
 const queryArgs = z.strictObject({
-  command: z.string().min(1).max(4096).describe('One read-only query: ' + queryUsage + '. Quote a path containing spaces.'),
+  // Harness accepts a small wire schema; enforce the length at execution instead.
+  command: z.string().refine(value => value.length > 0 && value.length <= 4096)
+    .describe('One read-only query: ' + queryUsage + '. Quote a path containing spaces.'),
 });
-const queryOutput = z.union([
-  z.strictObject({ status: z.literal('ok'), text: z.string(), truncated: z.boolean() }),
-  z.strictObject({ status: z.literal('refused'), reason: z.string() }),
-]);
+const queryOutput = z.strictObject({
+  status: z.enum(['ok', 'refused']),
+  text: z.string().optional(),
+  truncated: z.boolean().optional(),
+  reason: z.string().optional(),
+});
 
 const nonnegativeInteger = z.number().refine(value => Number.isSafeInteger(value) && value >= 0);
 const managementArgs = z.strictObject({
