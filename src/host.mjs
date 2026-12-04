@@ -4,7 +4,7 @@ import { queryWorkspace } from './bash-query.mjs';
 import { createRunCard } from './runner.mjs';
 
 export const name = 'user-run-card';
-export const inject = ['actionCards', 'agents', 'agentPresets', 'fs', 'sandboxPolicy', 'shell', 'tools', 'workingDirectory'];
+export const inject = ['actionCards', 'agents', 'agentPresets', 'fs', 'sandboxPolicy', 'tools', 'workingDirectory'];
 
 const queryUsage = 'pwd, ls [-a] [directory], or cat <file>';
 const queryArgs = z.strictObject({
@@ -43,7 +43,7 @@ function toolSchema(schema) {
 
 export function apply(ctx) {
   const runner = createRunCard(ctx, z.custom(isDraft, {
-    message: 'Provide the complete Bash text (up to 16 KiB), the absolute working directory, an absolute scriptPath for a file, executor: bash-sandbox (default) or bash, interactive: true only for commands needing a terminal, and revises only when referencing a prior card.',
+    message: 'Provide the complete Bash text (up to 16 KiB), the absolute working directory, an absolute scriptPath for a file, executor: bash-sandbox (default) or bash, interactive: true only when the user requests a shell that stays open after the first command, and revises only when referencing a prior card.',
   }));
   ctx.effect(() => ctx.actionCards.register(runner.kind), 'user-run-card: action kind');
   ctx.effect(() => ctx.tools.register({

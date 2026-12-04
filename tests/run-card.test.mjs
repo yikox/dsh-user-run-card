@@ -4,42 +4,61 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFi
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { isDraft } from '../src/bash.mjs';
-import { renderTerminalText } from '../src/terminal-output.mjs';
 import { createRunCard, ACTION } from '../src/runner.mjs';
 import { apply } from '../src/host.mjs';
 
-const success = { exitCode: 0, stdout: { text: 'hello\n' }, stderr: { text: '' } };
+const success = { exitCode: 0 };
+const tick = () => new Promise(setImmediate);
 
-async function fixture(t, run = () => success, observed = {}) {
+async function fixture(t, run = (_spec, output) => { output.write('hello\r\n'); return success; }) {
   const temp = await mkdtemp(join(tmpdir(), 'dsh-user-run-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const root = await realpath(temp);
   const agent = { id: 'parent', ctx: {}, status: 'idle', session: { id: 'session' } };
-  const decisions = Object.create(null), proposals = Object.create(null), specs = [], order = [];
+  const decisions = Object.create(null), proposals = Object.create(null), specs = [], order = [], confinements = [];
+  const ready = new Map();
+  const readyFor = attempt => {
+    if (!ready.has(attempt)) ready.set(attempt, Promise.withResolvers());
+    return ready.get(attempt);
+  };
   let preset = 'collaborative-editor';
   const policy = { mode: 'workspace-write', workspaceRoot: root, additionalWritableRoots: ['/not-approved-for-this-card'] };
+  const sandbox = { async confine(argv, policy, signal) {
+    confinements.push({ argv, policy, signal });
+    return { argv: ['/sandbox-runner', ...argv], enforcement: 'full' };
+  } };
+  const subprocess = { async terminalEnvironment() { return { platform: 'posix' }; }, async spawnTerminal(spec) {
+    order.push('spawn');
+    specs.push(spec);
+    const output = new PassThrough();
+    const done = Promise.resolve().then(() => run(spec, output)).finally(() => output.end());
+    return { output, done, async write() {}, async resize() {}, async terminate() {} };
+  } };
+  agent.ctx.get = key => ({ sandbox, subprocess }[key]);
   const ctx = {
     agents: { get: id => id === agent.id ? agent : undefined },
     agentPresets: { composedPreset: () => preset },
     sandboxPolicy: { resolve: () => policy },
     actionCards: {
       view(session) { assert.equal(session, agent.session); return { decisions, proposals }; },
-      record(sessionAgent, decision) { assert.equal(sessionAgent, agent); decisions[decision.callId] = decision; order.push(decision.phase); },
+      record(sessionAgent, decision) {
+        assert.equal(sessionAgent, agent);
+        decisions[decision.callId] = decision;
+        order.push(decision.phase);
+        if (decision.data.terminalReady && decision.phase === 'running') readyFor(decision.data.attempt).resolve();
+      },
     },
-    shell: { sandboxMode: 'workspace-write', resolve: req => ({ ...req, timeoutMs: 60000, onExpiry: req.onExpiry ?? 'kill' }), async execute(spec) {
-      order.push('spawn'); specs.push(spec);
-      const empty = { readFrom: () => ({ text: '', nextOffset: 0, lossy: false }) };
-      return { observed: { stdout: empty, stderr: empty, ...observed }, result: () => run(spec) };
-    } },
     logger: { warn() {} },
   };
   const runner = createRunCard(ctx, { safeParse: value => ({ success: isDraft(value), data: value }) });
   const proposal = { action: ACTION, callId: 'card-1', details: { workdir: root, command: 'printf hello\n' } };
   const click = (p = proposal, verb = 'run', payload) => runner.kind.act(agent, p, verb, payload);
   proposals[proposal.callId] = proposal;
-  return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click, setPreset: value => { preset = value; } };
+  return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click, sandbox, subprocess, confinements,
+    whenReady: (attempt = 1) => readyFor(attempt).promise, setPreset: value => { preset = value; } };
 }
 
 async function queryFixture(t) {
@@ -160,19 +179,21 @@ test('proposal only, synthetic verb, and injected action payload do not start a 
   assert.deepEqual(Object.keys(f.decisions), []);
 });
 
-test('a user action in the editor runs the reviewed text in a narrower sandbox with no deadline', async t => {
+test('an ordinary card launches only the reviewed command in a narrower sandbox without a deadline', async t => {
   const f = await fixture(t);
   assert.equal((await f.click()).status, 'accepted');
   await f.runner.waitForRuns();
-  assert.deepEqual(f.order, ['running', 'spawn', 'succeeded']);
+  assert.deepEqual(f.order, ['running', 'spawn', 'running', 'succeeded']);
   const [spec] = f.specs;
-  assert.equal(spec.command, f.proposal.details.command);
-  assert.equal(spec.workdir, f.root);
-  assert.equal(spec.onExpiry, 'none');
-  assert.equal(spec.timeoutMs, 60000); // A host diagnostic value, not an armed deadline.
+  assert.deepEqual(spec.argv, ['/sandbox-runner', '/bin/bash', '--noprofile', '--norc', '-p', '-c', f.proposal.details.command]);
+  assert.equal(spec.cwd, f.root);
   assert.equal(spec.signal.aborted, false);
-  assert.deepEqual(spec.sandboxPolicy, { mode: 'workspace-write', workspaceRoot: f.root, additionalWritableRoots: [] });
-  assert.deepEqual(f.decisions['card-1'].data, { attempt: 1, executor: 'bash-sandbox', exitCode: 0, signal: null, stdout: 'hello\n', stderr: '', truncated: false });
+  assert.equal(spec.env.PROMPT_COMMAND, undefined);
+  assert.deepEqual(f.confinements[0].policy, { mode: 'workspace-write', workspaceRoot: f.root, additionalWritableRoots: [] });
+  const { terminalFrame, ...receipt } = f.decisions['card-1'].data;
+  assert.match(terminalFrame.screen, /hello/u);
+  assert.deepEqual(receipt, { attempt: 1, executor: 'bash-sandbox', terminalMode: 'command', exitCode: 0, signal: null,
+    stdout: 'hello', stderr: '', truncated: false });
 });
 
 test('concurrent clicks, repetition after success and restart never launch the card twice', async t => {
@@ -205,7 +226,7 @@ test('file cards compare the exact UTF-8 script and do not execute a changed or 
   assert.equal((await f.click({ ...p, callId: 'fresh' })).status, 'accepted');
   await f.runner.waitForRuns();
   assert.equal(f.specs.length, 1);
-  assert.equal(f.specs[0].command, command);
+  assert.equal(f.specs[0].argv.at(-1), command);
 });
 
 test('an ordinary Bash choice never widens session permissions, and both executors require a workspace directory', async t => {
@@ -228,24 +249,26 @@ test('rejects a non-confining executor, invisible controls and sandbox widening'
   assert.equal(isDraft({ ...f.proposal.details, command: 'echo hi\u202e' }), false);
   assert.equal(isDraft({ ...f.proposal.details, sandbox_permissions: 'danger-full-access' }), false);
   assert.equal(isDraft({ ...f.proposal.details, workdir: join(f.root, 'a') + '/..' }), false);
-  f.ctx.shell.sandboxMode = undefined;
-  assert.equal((await f.click()).reason, 'sandbox-unavailable');
-  f.ctx.shell.sandboxMode = 'workspace-write';
-  f.ctx.shell.resolve = req => ({ ...req, sandboxPolicy: { ...req.sandboxPolicy, mode: 'danger-full-access' } });
-  assert.equal((await f.click()).reason, 'sandbox-unavailable');
+  f.sandbox.confine = undefined;
+  assert.equal((await f.click()).reason, 'terminal-unavailable');
   assert.equal(f.specs.length, 0);
 });
 
-test('completion reports sandbox denial, non-zero status and bounded output without retry', async t => {
-  const f = await fixture(t, () => ({ exitCode: 7, stdout: { text: 'a'.repeat(9000) }, stderr: { text: 'denied' }, sandbox: { denied: true } }));
+test('a non-zero ordinary exit retains a bounded terminal frame without retry', async t => {
+  const f = await fixture(t, (_spec, output) => {
+    output.write('🧪' + '字'.repeat(8191) + '\r\nerror\r\n');
+    return { exitCode: 7 };
+  });
   await f.click();
   await f.runner.waitForRuns();
   const { phase, data } = f.decisions['card-1'];
-  assert.equal(phase, 'sandbox-denied');
+  assert.equal(phase, 'failed');
   assert.equal(data.exitCode, 7);
-  assert.equal(data.stderr, 'denied');
-  assert.equal(data.stdout.length, 8192);
+  assert.match(data.stdout, /error$/u);
+  assert.ok(data.stdout.length <= 8192);
+  assert.doesNotMatch(data.stdout, /^[\udc00-\udfff]/u);
   assert.equal(data.truncated, true);
+  assert.ok(Buffer.byteLength(data.terminalFrame.screen) <= 32768);
   assert.equal((await f.click()).status, 'settled');
   assert.equal(f.specs.length, 1);
 });
@@ -305,8 +328,8 @@ test('a revision refers to a finished card in the same conversation and never ed
   assert.equal((await f.click(revised)).status, 'accepted');
   await f.runner.waitForRuns();
   assert.equal(f.specs.length, 2);
-  assert.equal(f.specs[0].command, original.details.command);
-  assert.equal(f.specs[1].command, 'printf fixed');
+  assert.equal(f.specs[0].argv.at(-1), original.details.command);
+  assert.equal(f.specs[1].argv.at(-1), 'printf fixed');
   assert.equal(f.decisions[original.callId], first);
 });
 
@@ -318,6 +341,7 @@ test('deletion records a terminal tombstone without rerunning or affecting other
   assert.equal((await f.click(p, 'remove', { attempt: 1 })).reason, 'stale-attempt');
   assert.equal((await f.click()).status, 'accepted');
   assert.equal((await f.click(p, 'remove', { attempt: 1 })).reason, 'not-finished');
+  await f.whenReady();
   finish(success);
   await f.runner.waitForRuns();
   const removed = await f.click(p, 'remove', { attempt: 1 });
@@ -325,139 +349,54 @@ test('deletion records a terminal tombstone without rerunning or affecting other
   assert.deepEqual(await f.click(p, 'remove', { attempt: 1 }), removed);
   assert.deepEqual(await f.click(p, 'run'), removed);
   assert.equal(f.specs.length, 1);
-  assert.deepEqual(f.order, ['running', 'spawn', 'succeeded', 'removed']);
+  assert.deepEqual(f.order, ['running', 'spawn', 'running', 'succeeded', 'removed']);
 });
 
-test('stdout and stderr reach the card before exit, without duplicate samples or a second run', async t => {
+test('normal and interactive cards use the same bounded terminal snapshots', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  let finish;
-  const stdout = { text: '', lossy: false }, stderr = { text: '', lossy: false };
-  const reader = part => ({ readFrom(offset) { assert.equal(offset, 0); return part; } });
-  const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }), {
-    stdout: reader(stdout), stderr: reader(stderr),
-  });
+  const f = await ptyFixture(t, false);
+  await f.click();
+  await f.ready;
   const { callId } = f.proposal;
-  assert.deepEqual(await f.click(), { status: 'accepted' });
+  await f.feed('warning\r\nwarning\r\nprogress 2%\r\x1b[2Kprogress 50%');
   t.mock.timers.tick(400);
-  assert.deepEqual(f.order, ['running', 'spawn']);
-  stdout.text = 'first\n';
+  assert.equal(f.decisions[callId].data.liveOutput.stdout, 'warning\nwarning\nprogress 50%');
+  const unchanged = f.decisions[callId];
+  t.mock.timers.tick(1200);
+  assert.equal(f.decisions[callId], unchanged);
+  await f.feed('\rprogress 90%\x1b[K\r\n\x1b]52;c;bm8=\x07\x1b[32mcomplete\x1b[0m');
   t.mock.timers.tick(400);
-  assert.equal(f.decisions[callId].phase, 'running');
-  assert.deepEqual(f.decisions[callId].data, { attempt: 1, executor: 'bash-sandbox', liveOutput: { stdout: 'first\n', stderr: '', truncated: false } });
-  t.mock.timers.tick(800);
-  assert.deepEqual(f.order, ['running', 'spawn', 'running']);
-  stdout.text = 'first\nsecond\n';
-  stderr.text = 'warning\u001b\n';
-  stderr.lossy = true;
-  t.mock.timers.tick(400);
-  assert.deepEqual(f.decisions[callId].data, { attempt: 1, executor: 'bash-sandbox', liveOutput: { stdout: 'first\nsecond\n', stderr: 'warning\n', truncated: true } });
-  assert.deepEqual(f.runner.kind.statusFields, ['attempt', 'executor', 'exitCode', 'signal', 'truncated']);
-  assert.equal((await f.click()).decision.phase, 'running');
-  assert.equal(f.specs.length, 1);
-  finish({ exitCode: 2, stdout: { text: 'first\nsecond\nlast\n' }, stderr: { text: stderr.text, truncated: true } });
+  const preview = f.decisions[callId].data.liveOutput;
+  assert.equal(preview.stdout, 'warning\nwarning\nprogress 90%\ncomplete');
+  assert.match(preview.terminalFrame.screen, /\x1b\[[0-9;]*32mcomplete/u);
+  assert.doesNotMatch(preview.terminalFrame.screen, /\x1b\]52/u);
+  assert.deepEqual(f.runner.kind.statusFields, ['attempt', 'executor', 'terminalMode', 'exitCode', 'signal', 'truncated']);
+  f.exit(0);
   await f.runner.waitForRuns();
-  stdout.text = 'not observed after exit';
-  t.mock.timers.tick(2000);
-  assert.deepEqual(f.order, ['running', 'spawn', 'running', 'running', 'failed']);
-  assert.deepEqual(f.decisions[callId].data, { attempt: 1, executor: 'bash-sandbox', exitCode: 2, signal: null, stdout: 'first\nsecond\nlast\n', stderr: 'warning\n', truncated: true });
-});
-
-test('terminal redraws overwrite a line without deduplicating ordinary logs', () => {
-  const input = 'warning [A\r\nwarning [A\n'
-    + 'progress 2% (old label)\r\x1b[2Kprogress 50%\rprogress 90%\x1b[K\r\n'
-    + 'spinner: |\b/\n\x1b[31mcomplete\x1b[0m\n';
-  assert.equal(renderTerminalText(input), 'warning [A\nwarning [A\nprogress 90%\nspinner: /\ncomplete\n');
-  assert.equal(renderTerminalText('normal\nnormal\ttext\n'), 'normal\nnormal\ttext\n');
-});
-
-test('terminal progress bars on multiple rows update without accumulating past frames', () => {
-  const frame = (row, name, percent) => '\n'.repeat(row) + '\r' + name + ': ' + percent + '%' + '\x1b[A'.repeat(row);
-  let input = 'Downloading';
-  for (let n = 10; n <= 90; n += 10) {
-    input += frame(1, 'weights', n) + frame(2, 'extras', n);
-  }
-  assert.equal(renderTerminalText(input), 'Downloading\nweights: 90%\nextras: 90%');
-});
-
-test('terminal metadata, split escapes and huge cursor moves do not leak or add blank screen rows', () => {
-  const input = '\x1b]0;hidden title\x07'
-    + '\x1b]8;;https://example.invalid\x1b\\label\x1b]8;;\x1b\\\n'
-    + '\x1bPignored\x1b\\real line\nprogress 70%\x1b[';
-  assert.equal(renderTerminalText(input), 'label\nreal line\nprogress 70%');
-  assert.equal(renderTerminalText('one\x1b[999999999999999B\x1b[999999999999999G!\n'), 'one!\n');
-  assert.equal(renderTerminalText('one\x1b\ntwo\x1b]malformed\nthree'), 'one\ntwo\nthree');
-});
-
-test('live snapshots and final receipts use the same terminal progress rows', async t => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  let finish;
-  const stderr = { text: 'Preparing\n\rmodel.safetensors: 30%\x1b[' };
-  const stdout = { text: 'log line\nlog line\n' };
-  const read = part => ({ readFrom: () => part });
-  const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }), { stdout: read(stdout), stderr: read(stderr) });
-  await f.click();
-  t.mock.timers.tick(400);
-  assert.equal(f.decisions[f.proposal.callId].data.liveOutput.stderr, 'Preparing\nmodel.safetensors: 30%');
-  stderr.text += 'A\n\rmodel.safetensors: 60%\x1b[A';
-  t.mock.timers.tick(400);
-  assert.deepEqual(f.decisions[f.proposal.callId].data.liveOutput, {
-    stdout: stdout.text, stderr: 'Preparing\nmodel.safetensors: 60%', truncated: false,
-  });
-  stderr.text += '\n\rmodel.safetensors: 100%\x1b[A';
-  finish({ exitCode: 0, stdout, stderr });
-  await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'succeeded');
-  assert.equal(f.decisions[f.proposal.callId].data.stdout, stdout.text);
-  assert.equal(f.decisions[f.proposal.callId].data.stderr, 'Preparing\nmodel.safetensors: 100%');
-});
-
-test('live output keeps a bounded Unicode tail and a broken reader does not interrupt the command', async t => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  let finish, reads = 0, warnings = 0;
-  const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }), {
-    stdout: { readFrom() {
-      if (++reads > 1) throw new Error('output reader failed');
-      return { text: '🧪' + '字'.repeat(8191), lossy: false };
-    } },
-  });
-  f.ctx.logger.warn = () => { warnings++; };
-  await f.click();
-  t.mock.timers.tick(400);
-  assert.deepEqual(f.decisions[f.proposal.callId].data.liveOutput, {
-    stdout: '字'.repeat(8191), stderr: '', truncated: true,
-  });
-  t.mock.timers.tick(1600);
-  assert.equal(warnings, 1);
-  assert.equal(reads, 2);
-  assert.equal(f.specs[0].signal.aborted, false);
-  finish(success);
-  await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'succeeded');
+  assert.deepEqual(f.decisions[callId].data.terminalFrame, preview.terminalFrame);
+  assert.equal(f.decisions[callId].data.stdout, preview.stdout);
+  assert.equal(f.launch.length, 1);
 });
 
 test('unloading stops live sampling and waits for the interrupted receipt', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  let finish;
-  let preview = 'first line\n';
-  const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }), {
-    stdout: { readFrom: () => ({ text: preview, lossy: false }) },
-  });
+  const ended = Promise.withResolvers();
+  const f = await fixture(t, (_spec, stream) => { stream.write('first line\r\n'); return ended.promise; });
   assert.equal((await f.click()).status, 'accepted');
-  t.mock.timers.tick(400);
+  await f.whenReady();
   const before = f.decisions[f.proposal.callId];
-  assert.equal(before.data.liveOutput.stdout, preview);
   const closing = f.runner.dispose();
   let drained = false;
   void closing.then(() => { drained = true; });
   assert.equal(f.specs[0].signal.aborted, true);
-  preview += 'after cancellation\n';
   t.mock.timers.tick(800);
-  await new Promise(setImmediate);
+  await tick();
   assert.equal(drained, false);
   assert.equal(f.decisions[f.proposal.callId], before);
-  finish({ exitCode: null, aborted: true, signal: 'SIGTERM', stdout: { text: 'first line\n' }, stderr: { text: '' } });
+  ended.resolve({ exitCode: null, signal: 'SIGTERM' });
   await closing;
   assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
+  assert.equal(f.decisions[f.proposal.callId].data.stdout, 'first line');
   assert.equal(f.specs.length, 1);
 });
 
@@ -467,14 +406,16 @@ test('only a fresh click on the observed completed attempt can rerun; old Run an
   const p = f.proposal;
   assert.equal((await f.click(p, 'run', { attempt: 1 })).reason, 'stale-attempt');
   assert.equal((await f.click()).status, 'accepted');
+  await f.whenReady();
   finish({ exitCode: 2 });
   await f.runner.waitForRuns();
   assert.equal(f.decisions[p.callId].data.attempt, 1);
   assert.equal((await f.click()).status, 'settled');
   const duplicate = await Promise.all([f.click(p, 'run', { attempt: 1 }), f.click(p, 'run', { attempt: 1 })]);
   assert.deepEqual(duplicate.map(r => r.status).sort(), ['accepted', 'settled']);
+  await f.whenReady(2);
   assert.equal(f.specs.length, 2);
-  assert.equal(f.specs[0].command, f.specs[1].command);
+  assert.equal(f.specs[0].argv.at(-1), f.specs[1].argv.at(-1));
   assert.equal(f.decisions[p.callId].data.attempt, 2);
   assert.equal((await f.click(p, 'stop', { attempt: 1 })).reason, 'stale-attempt');
   assert.equal((await f.click(p, 'remove', { attempt: 1 })).reason, 'stale-attempt');
@@ -501,83 +442,75 @@ test('rerun rechecks a reviewed file and will not start if its content changed',
   assert.equal(f.specs.length, 1);
 });
 
-test('sampling continues beyond two minutes and only Stop on the current attempt aborts it', async t => {
+test('a shell can stay open beyond two minutes and only its current attempt can stop it', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  let finish, text = 'early';
-  const f = await fixture(t, () => new Promise(resolve => { finish = resolve; }), {
-    stdout: { readFrom: () => ({ text }) },
-  });
+  const f = await ptyFixture(t);
   const p = f.proposal;
   assert.deepEqual(f.runner.kind.verbs.stop, { global: true });
   assert.equal((await f.click()).status, 'accepted');
-  for (let i = 0; i < 305; i++) t.mock.timers.tick(400);
-  text = 'still running past two minutes';
+  await f.ready;
+  t.mock.timers.tick(122000);
+  await f.feed('still running past two minutes');
   t.mock.timers.tick(400);
-  assert.equal(f.decisions[p.callId].data.liveOutput.stdout, text);
-  assert.equal(f.specs[0].signal.aborted, false);
+  assert.equal(f.decisions[p.callId].data.liveOutput.stdout, 'still running past two minutes');
+  assert.equal(f.launch[0].signal.aborted, false);
+  assert.equal((await f.click(p, 'stop', { attempt: 2 })).reason, 'stale-attempt');
   f.policy.mode = 'read-only'; // writes must not gate stopping an existing process.
   assert.equal((await f.click(p, 'stop', { attempt: 1 })).decision.phase, 'stopping');
-  assert.equal(f.decisions[p.callId].phase, 'stopping');
-  assert.equal(f.specs[0].signal.aborted, true);
-  finish({ exitCode: null, aborted: true, signal: 'SIGTERM', stdout: { text } });
   await f.runner.waitForRuns();
+  assert.equal(f.launch[0].signal.aborted, true);
   assert.equal(f.decisions[p.callId].phase, 'interrupted');
-  assert.equal(f.decisions[p.callId].data.stdout, text);
-  assert.equal(f.specs.length, 1);
+  assert.equal(f.decisions[p.callId].data.stdout, 'still running past two minutes');
+  assert.equal(f.closes(), 1);
 });
 
-test('a host that drops cancellation, the no-deadline policy, or the narrow sandbox will not run', async t => {
+test('stopping during asynchronous sandbox preparation aborts without launching a PTY', async t => {
   const f = await fixture(t);
-  for (const replaced of [req => ({ ...req, signal: undefined }), req => ({ ...req, onExpiry: 'kill' }),
-    req => ({ ...req, sandboxPolicy: { ...req.sandboxPolicy, additionalWritableRoots: [f.root] } })]) {
-    f.ctx.shell.resolve = replaced;
-    assert.equal((await f.click()).reason, 'sandbox-unavailable');
-  }
-  assert.equal(f.specs.length, 0);
-});
-
-test('stopping during asynchronous shell preparation records interrupted, not an unavailable error', async t => {
-  const f = await fixture(t);
-  f.ctx.shell.execute = spec => new Promise((_, reject) => {
-    spec.signal.addEventListener('abort', () => reject(new Error('preparation aborted')), { once: true });
+  const checking = Promise.withResolvers();
+  f.sandbox.confine = (_argv, _policy, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('preparation aborted')), { once: true });
+    checking.resolve();
   });
   assert.equal((await f.click()).status, 'accepted');
+  await checking.promise;
   assert.equal((await f.click(f.proposal, 'stop', { attempt: 1 })).decision.phase, 'stopping');
   await f.runner.waitForRuns();
   assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
+  assert.equal(f.specs.length, 0);
 });
 
-async function ptyFixture(t) {
+async function ptyFixture(t, interactive = true) {
   const f = await fixture(t);
   const stdout = new PassThrough();
   const done = Promise.withResolvers();
-  const ready = Promise.withResolvers();
-  const launch = [], inputs = [], sizes = [], confine = [];
-  let closes = 0;
+  const inputs = [], sizes = [];
+  let closes = 0, parsed;
   const finish = (exitCode, signal = null) => { stdout.end(); done.resolve({ exitCode, signal }); };
-  f.proposal.details = { ...f.proposal.details, command: 'read -r answer; printf "%s\\n" "$answer"', interactive: true };
-  const sandbox = { async confine(argv, policy) {
-    confine.push({ argv, policy });
-    return { argv: ['/sandbox-runner', ...argv], enforcement: 'full' };
-  } };
-  const subprocess = { terminalEnvironment: async () => ({ platform: 'posix' }), async spawnTerminal(spec) {
-    launch.push(spec);
-    return { output: stdout, done: done.promise, async write(data) { inputs.push(data); },
+  f.proposal.details.command = 'read -r answer; printf "%s\n" "$answer"';
+  if (interactive) f.proposal.details.interactive = true;
+  const output = {
+    async *[Symbol.asyncIterator]() {
+      for await (const chunk of stdout) {
+        yield chunk;
+        parsed?.resolve();
+        parsed = undefined;
+      }
+    },
+    destroy() { stdout.destroy(); },
+  };
+  f.subprocess.spawnTerminal = async spec => {
+    f.specs.push(spec);
+    return { output, done: done.promise, async write(data) { inputs.push(data); },
       async resize(cols, rows) { sizes.push([cols, rows]); },
       async terminate() { closes++; finish(null, 'SIGTERM'); } };
-  } };
-  f.agent.ctx.get = key => ({ sandbox, subprocess }[key]);
-  const record = f.ctx.actionCards.record;
-  f.ctx.actionCards.record = (agent, decision) => {
-    record(agent, decision);
-    if (decision.data.terminalReady) ready.resolve();
   };
-  return { ...f, stdout, ready: ready.promise, launch, confine, sandbox, subprocess, inputs, sizes,
-    exit: (status, signal) => finish(status, signal), closes: () => closes };
+  return { ...f, stdout, ready: f.whenReady(), launch: f.specs, confine: f.confinements, inputs, sizes,
+    feed(text) { parsed = Promise.withResolvers(); stdout.write(text); return parsed.promise; },
+    exit: finish, closes: () => closes };
 }
 
-test('interactive run confines the exact command, accepts only this attempt’s input and drains the PTY after exit', async t => {
-  const f = await ptyFixture(t);
+test('a one-shot PTY accepts only this attempt’s input and drains the PTY after exit', async t => {
+  const f = await ptyFixture(t, false);
   const p = f.proposal;
   const input = payload => f.click(p, 'terminal-input', { attempt: 1, id: randomUUID(), ...payload });
   assert.equal(isDraft({ ...p.details, interactive: false }), false);
@@ -591,8 +524,8 @@ test('interactive run confines the exact command, accepts only this attempt’s 
   assert.deepEqual(f.confine[0].policy, { mode: 'workspace-write', workspaceRoot: f.root, additionalWritableRoots: [] });
   assert.deepEqual(f.launch[0].argv.slice(1), f.confine[0].argv);
   assert.equal(f.launch[0].cwd, f.root);
-  assert.deepEqual(f.launch[0].env, { BASH_ENV: '/dev/null', ENV: '/dev/null' });
-  assert.equal(f.specs.length, 0); // Never use the non-PTY executor as fallback.
+  assert.equal(f.launch[0].env.BASH_ENV, '/dev/null');
+  assert.equal(f.launch[0].env.PROMPT_COMMAND, undefined);
   assert.match(f.runner.guard({ name: 'terminal_send', agent: f.agent }), /cannot/u);
   assert.equal((await input({ attempt: 2, data: 'y' })).reason, 'stale-attempt');
   assert.equal((await input({ cols: 500, rows: 15 })).reason, 'invalid-run');
@@ -601,9 +534,6 @@ test('interactive run confines the exact command, accepts only this attempt’s 
   f.agent.status = 'running';
   assert.equal((await input({ data: 'y' })).reason, 'terminal-input-unavailable');
   f.agent.status = 'idle';
-  f.policy.mode = 'danger-full-access';
-  assert.equal((await input({ data: 'y' })).reason, 'terminal-input-unavailable');
-  f.policy.mode = 'workspace-write';
   const msg = { attempt: 1, id: randomUUID(), data: '中文 y' };
   const oldDecision = f.decisions[p.callId];
   assert.equal((await input(msg)).decision.data.inputId, msg.id);
@@ -630,6 +560,70 @@ test('interactive run confines the exact command, accepts only this attempt’s 
   assert.equal(f.inputs.length, 4);
 });
 
+test('an interactive card runs the first command once and accepts more input until Bash exits', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await ptyFixture(t);
+  const p = f.proposal;
+  p.details.command = "printf '%s\\n' 'first $literal; command'; exit 7";
+  const followups = [];
+  f.agent.followup = message => followups.push(message);
+  assert.equal((await f.click(p, 'run', { sendResult: true })).status, 'accepted');
+  await f.ready;
+  const [spec] = f.launch;
+  const { argv, policy } = f.confine[0];
+  assert.deepEqual(argv, ['/bin/bash', '--noprofile', '--norc', '-p', '-i', '-s', '--', p.details.command]);
+  assert.deepEqual(spec.argv.slice(1), argv);
+  assert.equal(policy.mode, 'workspace-write');
+  assert.deepEqual(policy.additionalWritableRoots, []);
+  assert.deepEqual(f.inputs, []); // The reviewed command is not injected through the terminal input channel.
+
+  // Check the exact startup argv and environment against Bash itself (PTY lifecycle remains mocked).
+  const probe = spawnSync(argv[0], argv.slice(1), { cwd: f.root, encoding: 'utf8', timeout: 3000,
+    env: { ...spec.env, HOME: f.root, TERM: 'dumb', PS1: 'CARD-PROMPT> ' },
+    input: 'export CARD_TEST=ready\nprintf "%s\\n" "$CARD_TEST"\nexit 3\n' });
+  assert.ifError(probe.error);
+  assert.equal(probe.status, 3, probe.stderr);
+  assert.equal(probe.stdout, 'first $literal; command\n\n[exit 7]\nready\n');
+  assert.match(probe.stderr, /CARD-PROMPT>/u);
+
+  await f.feed('first result\r\n[exit 7]\r\nworkspace$ ');
+  t.mock.timers.tick(400);
+  assert.equal(f.decisions[p.callId].phase, 'running');
+  assert.equal(f.decisions[p.callId].data.terminalMode, 'shell');
+  assert.equal(f.decisions[p.callId].data.exitCode, undefined);
+  assert.deepEqual(followups, []);
+  assert.equal((await f.click(p, 'terminal-input', { attempt: 1, id: randomUUID(), data: 'exit 3\r' })).status, 'settled');
+  assert.deepEqual(f.inputs, ['exit 3\r']);
+  assert.equal(f.launch.length, 1);
+  f.exit(3);
+  await f.runner.waitForRuns();
+  assert.equal(f.decisions[p.callId].phase, 'failed');
+  assert.equal(f.decisions[p.callId].data.exitCode, 3);
+  assert.equal(followups.length, 1);
+  const receipt = JSON.parse(followups[0].content[0].text.split('\n\n').at(-1));
+  assert.equal(receipt.terminalMode, 'shell');
+  assert.match(receipt.terminal, /first result/u);
+  assert.equal(receipt.terminalFrame, undefined);
+});
+
+test('changing session permissions closes a quiet shell without sending output', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await ptyFixture(t);
+  f.policy.mode = 'danger-full-access';
+  const followups = [];
+  f.agent.followup = message => followups.push(message);
+  assert.equal((await f.click(f.proposal, 'run', { executor: 'bash', sendResult: true })).status, 'accepted');
+  await f.ready;
+  assert.equal(f.confine.length, 0);
+  f.policy.mode = 'workspace-write';
+  t.mock.timers.tick(400);
+  await f.runner.waitForRuns();
+  assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
+  assert.equal(f.closes(), 1);
+  assert.deepEqual(followups, []);
+  assert.equal((await f.click(f.proposal, 'terminal-input', { attempt: 1, id: randomUUID(), data: 'late' })).reason, 'terminal-input-unavailable');
+});
+
 test('interactive commands never fall back to an ordinary shell or a weaker sandbox', async t => {
   const f = await ptyFixture(t);
   f.sandbox.confine = async argv => ({ argv: ['/sandbox-runner', ...argv], enforcement: 'partial' });
@@ -645,7 +639,6 @@ test('interactive commands never fall back to an ordinary shell or a weaker sand
   await f.runner.waitForRuns();
   assert.equal(f.decisions[f.proposal.callId].phase, 'workspace-changed');
   assert.deepEqual(f.launch, []);
-  assert.deepEqual(f.specs, []);
 });
 
 test('Stop terminates a card PTY and revokes write access until a fresh run', async t => {

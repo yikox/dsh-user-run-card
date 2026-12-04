@@ -7,13 +7,13 @@ import { ACTION } from '../src/runner.mjs';
 async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } }), executionAvailable = true) {
   let hook = 0;
   const entries = new Map();
-  const values = [], calls = [], layoutEffects = [], appended = [];
+  const values = [], calls = [], effects = [], layoutEffects = [], appended = [];
   const binding = { sessionId: 'session' };
   let currentBinding = binding, draft = 'existing draft', draftResult = 'applied';
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
   const react = {
     createElement: h, useId: () => 'script-panel', useCallback: fn => fn,
-    useEffect() {},
+    useEffect(fn) { effects.push(fn); },
     useLayoutEffect(fn) { layoutEffects.push(fn); },
     useRef(value) { const i = hook++; return values[i] ??= { current: value }; },
     useState(initial) {
@@ -63,17 +63,19 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
   const bound = descriptor.inject('session');
   const render = (busy = false, next = view) => {
     hook = 0;
-    layoutEffects.length = 0;
+    effects.length = layoutEffects.length = 0;
     return walk(dock({ ...bound, useProjection: key => {
       if (key === 'agentPreset') return executionAvailable ? 'collaborative-editor' : 'standard';
       assert.equal(key, 'actionCards');
       return next;
     }, t: key => key, useSession: select => select({ running: busy }) }));
   };
-  return { descriptor, calls, render, proposal, view, layoutEffects, appended, cardTerminal, getDraft: () => draft,
+  return { descriptor, calls, render, proposal, view, effects, layoutEffects, appended, cardTerminal, getDraft: () => draft,
     lockDraft: () => { draftResult = 'blocked'; }, replaceBinding: () => { currentBinding = { sessionId: 'session' }; } };
 }
 const by = (nodes, attr, value) => nodes.find(node => node.props[attr] === value);
+const terminal = nodes => nodes.find(node => node.type === 'card-terminal');
+const frame = screen => ({ cols: 100, rows: 18, screen });
 
 test('the todo dock shows the reviewed script first and keeps execution options above a folded card', async () => {
   const f = await dockFixture();
@@ -107,16 +109,16 @@ test('only a trusted triangle click starts one request, showing a spinner while 
   const submitting = f.render();
   assert.ok(by(submitting, 'data-run-icon', 'spinner'));
   assert.equal(by(submitting, 'className', 'dsh-run-code').props.open, false);
-  assert.equal(by(submitting, 'className', 'dsh-run-output').props.open, true);
+  assert.equal(terminal(submitting).props.active, true);
+  assert.equal(terminal(submitting).props.enabled, false);
   assert.equal(by(submitting, 'aria-label', 'run'), undefined);
   f.view.decisions['card-1'] = { phase: 'running' };
   assert.ok(by(f.render(), 'data-run-icon', 'spinner'));
-  f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'hello\nworld\n' } };
+  f.view.decisions['card-1'] = { phase: 'succeeded', data: { terminalMode: 'command', exitCode: 0, terminalFrame: frame('Done') } };
   const done = f.render();
   assert.equal(by(done, 'data-run-icon', 'spinner'), undefined);
   assert.equal(by(done, 'aria-label', 'run'), undefined);
-  assert.equal(by(done, 'className', 'dsh-run-output').props.open, true);
-  assert.ok(done.some(node => node.type === 'pre' && node.children[0] === 'hello\nworld\n'));
+  assert.equal(terminal(done).props.active, false);
 });
 
 test('an active run stays visible when a newer request is created', async () => {
@@ -253,59 +255,40 @@ test('multiline command content and the optional source path remain complete', a
   assert.equal(f.calls.length, 0);
 });
 
-test('the output panel can be folded during a run and reopened with the latest text', async () => {
+test('saved stdio renders its foldable text streams and exit code without a terminal', async () => {
   const f = await dockFixture();
-  by(f.render(), 'aria-label', 'run').props.onClick({ nativeEvent: { isTrusted: true } });
-  let nodes = f.render();
-  const pane = () => by(nodes, 'className', 'dsh-run-output');
-  assert.equal(pane().props.open, true);
-  assert.ok(nodes.some(node => node.children.includes('waitingOutput')));
-  const push = (stdout, stderr = '') => {
-    f.view.decisions['card-1'] = { phase: 'running', data: { liveOutput: { stdout, stderr } } };
-    nodes = f.render();
-  };
-  push('first\n');
-  assert.equal(by(nodes, 'aria-label', 'stdout').children[0], 'first\n');
-  pane().props.onToggle({ currentTarget: { open: false } });
-  push('first\nsecond\n', 'warning\n');
-  assert.equal(pane().props.open, false);
-  assert.equal(by(nodes, 'aria-label', 'stdout'), undefined);
-  assert.ok(by(nodes, 'data-run-icon', 'spinner'));
-  pane().props.onToggle({ currentTarget: { open: true } });
-  nodes = f.render();
-  assert.equal(by(nodes, 'aria-label', 'stdout').children[0], 'first\nsecond\n');
-  assert.equal(by(nodes, 'aria-label', 'stderr').children[0], 'warning\n');
-  f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'first\nsecond\nlast\n', stderr: 'warning\n' } };
-  nodes = f.render();
-  assert.equal(by(nodes, 'aria-label', 'stdout').children[0], 'first\nsecond\nlast\n');
+  f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'first\nsecond\n', stderr: 'warning\n' } };
+  const pane = nodes => by(nodes, 'className', 'dsh-run-output');
+  const nodes = f.render();
+  assert.equal(terminal(nodes), undefined);
+  assert.equal(pane(nodes).props.open, true);
   assert.ok(nodes.some(node => node.children.includes('exitCode') && node.children.includes('0')));
-  assert.equal(f.calls.length, 1);
-});
-
-test('output follows the end only while the viewer is near the bottom', async () => {
-  const f = await dockFixture();
-  by(f.render(), 'aria-label', 'run').props.onClick({ nativeEvent: { isTrusted: true } });
-  const log = stdout => {
-    f.view.decisions['card-1'] = { phase: 'running', data: { liveOutput: { stdout } } };
-    return by(f.render(), 'aria-label', 'stdout');
-  };
-  const area = { scrollHeight: 200, clientHeight: 80, scrollTop: 0 };
-  const first = log('first');
-  first.props.ref.current = area;
+  const stdout = by(nodes, 'aria-label', 'stdout');
+  const area = { scrollHeight: 200, scrollTop: 0 };
+  stdout.props.ref.current = area;
   f.layoutEffects[0]();
   assert.equal(area.scrollTop, 200);
-  area.scrollTop = 25;
-  first.props.onScroll({ currentTarget: area });
-  area.scrollHeight = 300;
-  const second = log('first\nsecond');
-  f.layoutEffects[0]();
-  assert.equal(area.scrollTop, 25);
-  area.scrollTop = 220;
-  second.props.onScroll({ currentTarget: area });
-  area.scrollHeight = 400;
-  log('first\nsecond\nthird');
-  f.layoutEffects[0]();
-  assert.equal(area.scrollTop, 400);
+
+  pane(nodes).props.onToggle({ currentTarget: { open: false } });
+  const folded = f.render();
+  assert.equal(pane(folded).props.open, false);
+  assert.equal(by(folded, 'aria-label', 'stdout'), undefined);
+  pane(folded).props.onToggle({ currentTarget: { open: true } });
+  const reopened = f.render();
+  assert.equal(by(reopened, 'aria-label', 'stdout').children[0], 'first\nsecond\n');
+  assert.equal(by(reopened, 'aria-label', 'stderr').children[0], 'warning\n');
+  assert.deepEqual(f.calls, []);
+});
+
+test('a new terminal startup failure without a frame does not fall back to stdio', async () => {
+  const f = await dockFixture();
+  f.view.decisions['card-1'] = { phase: 'terminal-unavailable', data: { terminalMode: 'command' } };
+  const nodes = f.render();
+  assert.equal(by(nodes, 'role', 'status').children[0], 'terminal-unavailable');
+  assert.equal(by(nodes, 'className', 'dsh-run-output'), undefined);
+  assert.equal(terminal(nodes).props.frame, undefined);
+  assert.equal(terminal(nodes).props.active, false);
+  assert.equal(terminal(nodes).props.enabled, false);
 });
 
 test('outside the collaborative editor the card displays without execution controls', async () => {
@@ -367,10 +350,12 @@ test('a blocked draft or a stale session binding never replaces or submits text'
 });
 
 test('rerun and stop use the projected attempt, keep the spinner through acknowledgements, and do not show stale output', async () => {
-  const f = await dockFixture((_session, callId, verb, payload) => ({ ok: true, value: verb === 'stop'
-    ? { status: 'settled', decision: { callId, action: ACTION, phase: 'stopping', data: { attempt: payload.attempt, liveOutput: { stdout: 'next' } } } }
+  const terminalFrame = frame('next');
+  const liveData = { attempt: 2, terminalMode: 'command', terminalReady: true, liveOutput: { stdout: 'next', terminalFrame } };
+  const f = await dockFixture((_session, callId, verb) => ({ ok: true, value: verb === 'stop'
+    ? { status: 'settled', decision: { callId, action: ACTION, phase: 'stopping', data: liveData } }
     : { status: 'accepted' } }));
-  f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 1, exitCode: 1, stdout: 'previous' } };
+  f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 1, terminalMode: 'command', exitCode: 1, stdout: 'previous', terminalFrame: frame('previous') } };
   assert.equal(by(f.render(true), 'aria-label', 'rerun').props.disabled, true);
   const rerun = by(f.render(), 'aria-label', 'rerun');
   const trusted = { nativeEvent: { isTrusted: true } };
@@ -379,33 +364,39 @@ test('rerun and stop use the projected attempt, keep the spinner through acknowl
   assert.deepEqual(f.calls, [['session', 'card-1', 'run', { attempt: 1 }]]);
   const submitting = f.render();
   assert.equal(by(submitting, 'role', 'status').children[0], 'submitting');
-  assert.equal(by(submitting, 'data-run-icon', 'insert'), undefined);
-  assert.equal(by(submitting, 'aria-label', 'stdout'), undefined);
+  assert.equal(terminal(submitting).props.attempt, 2);
+  assert.equal(terminal(submitting).props.frame, undefined);
+  assert.equal(terminal(submitting).props.text, undefined);
+  assert.equal(terminal(submitting).props.appendOutput, undefined);
   await new Promise(setImmediate);
   assert.equal(by(f.render(), 'role', 'status').children[0], 'running');
-  f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 2, liveOutput: { stdout: 'next' } } };
+  f.view.decisions['card-1'] = { phase: 'running', data: liveData };
   const running = f.render();
   assert.ok(running.some(node => node.children.includes('#2')));
-  assert.equal(by(running, 'aria-label', 'stdout').children[0], 'next');
-  by(running, 'aria-label', 'insertStdout').props.onClick(trusted);
-  assert.deepEqual(f.appended, ['next']);
-  assert.equal(by(running, 'aria-label', 'insertStderr'), undefined);
+  assert.equal(terminal(running).props.frame, terminalFrame);
+  assert.equal(terminal(running).props.enabled, true);
+  assert.equal(terminal(running).props.appendOutput, undefined);
   const stop = by(running, 'aria-label', 'stop');
   stop.props.onClick({ nativeEvent: { isTrusted: false } });
   stop.props.onClick(trusted);
   stop.props.onClick(trusted);
   assert.deepEqual(f.calls.at(-1), ['session', 'card-1', 'stop', { attempt: 2 }]);
   assert.equal(f.calls.length, 2);
-  assert.equal(by(f.render(), 'role', 'status').children[0], 'stopping');
-  assert.ok(by(f.render(), 'data-run-icon', 'spinner'));
+  const stopping = f.render();
+  assert.equal(by(stopping, 'role', 'status').children[0], 'stopping');
+  assert.ok(by(stopping, 'data-run-icon', 'spinner'));
+  assert.equal(terminal(stopping).props.enabled, false);
   await new Promise(setImmediate);
-  assert.equal(by(f.render(), 'data-run-phase', 'stopping').props['aria-busy'], true);
-  assert.equal(by(f.render(), 'aria-label', 'stop'), undefined);
-  f.view.decisions['card-1'] = { phase: 'interrupted', data: { attempt: 2, stdout: 'next' } };
+  const stopReceipt = f.render();
+  assert.equal(by(stopReceipt, 'data-run-phase', 'stopping').props['aria-busy'], true);
+  assert.equal(by(stopReceipt, 'aria-label', 'stop'), undefined);
+  assert.equal(terminal(stopReceipt).props.enabled, false);
+  f.view.decisions['card-1'] = { phase: 'interrupted', data: { attempt: 2, terminalMode: 'command', terminalFrame } };
   const stopped = f.render();
   assert.equal(by(stopped, 'role', 'status').children[0], 'interrupted');
   assert.ok(by(stopped, 'aria-label', 'rerun'));
   assert.equal(by(stopped, 'aria-label', 'stop'), undefined);
+  assert.equal(terminal(stopped).props.active, false);
 });
 
 test('a revision shows its original title and its own separate, unapproved command', async () => {
@@ -422,55 +413,155 @@ test('a revision shows its original title and its own separate, unapproved comma
   assert.deepEqual(f.calls, []);
 });
 
-test('a trusted Run embeds the reviewed command in the card without a second launch', async () => {
-  const f = await dockFixture((_sessionId, callId, verb, payload) => ({ ok: true, value: verb === 'terminal-input'
+test('a normal card accepts input on the inline command PTY and keeps the final frame read-only', async () => {
+  const f = await dockFixture((_session, callId, verb, payload) => ({ ok: true, value: verb === 'terminal-input'
     ? { status: 'settled', decision: { callId, phase: 'running', data: { inputId: payload.id } } }
     : { status: 'accepted' } }));
-  const terminal = () => f.render().find(n => n.type === 'card-terminal');
-  Object.assign(f.proposal.details, { interactive: true, command: 'bash run.sh' });
-  const play = by(f.render(), 'aria-label', 'run');
-  play.props.onClick({ nativeEvent: { isTrusted: false } });
-  assert.equal(terminal(), undefined);
-  play.props.onClick({ nativeEvent: { isTrusted: true } });
-  const details = f.render().find(n => n.props.className === 'dsh-run-content');
-  assert.ok(details.children.some(n => n?.type === f.cardTerminal));
-  assert.equal(terminal().props.command, 'bash run.sh');
-  assert.equal(terminal().props.attempt, 1);
-  assert.equal(terminal().props.enabled, false);
-  const frame = { cols: 100, rows: 18, screen: '\x1b[32mContinue?\x1b[0m' };
-  f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 1, terminalReady: true,
-    liveOutput: { stdout: 'Continue?', terminalFrame: frame } } };
-  const live = terminal().props;
-  assert.equal(live.frame, frame);
+  const trusted = { nativeEvent: { isTrusted: true } };
+  const pending = f.render();
+  assert.equal(terminal(pending), undefined);
+  assert.equal(pending.some(n => n.children.includes('interactiveShellHint')), false);
+  assert.ok(by(pending, 'aria-label', 'sendResult'));
+  by(pending, 'aria-label', 'run').props.onClick(trusted);
+
+  const liveFrame = frame('\x1b[32mContinue?\x1b[0m');
+  const data = { attempt: 1, terminalMode: 'command', liveOutput: { stdout: 'Continue?', terminalFrame: liveFrame } };
+  f.view.decisions['card-1'] = { phase: 'running', data };
+  assert.equal(terminal(f.render()).props.enabled, false);
+  data.terminalReady = true;
+  assert.equal(terminal(f.render(true)).props.enabled, false);
+  const running = f.render();
+  const { props: live } = terminal(running);
+  const detail = by(running, 'className', 'dsh-run-content');
+  assert.equal(detail.children.filter(n => n?.type === f.cardTerminal).length, 1);
+  assert.equal(by(running, 'className', 'dsh-run-output'), undefined);
+  assert.equal(running.some(n => n.children.includes('interactiveShellActive')), false);
+  assert.equal(live.callId, 'card-1');
+  assert.equal(live.command, f.proposal.details.command);
+  assert.equal(live.attempt, 1);
+  assert.equal(live.frame, liveFrame);
   assert.equal(live.enabled, true);
   assert.equal(live.appendOutput, undefined);
   const payload = { attempt: 1, id: randomUUID(), data: 'y\r' };
   await live.send(live.callId, 'terminal-input', payload);
-  by(f.render(), 'aria-expanded', true).props.onClick();
-  assert.equal(terminal(), undefined);
-  assert.deepEqual(f.calls, [['session', 'card-1', 'run', undefined], ['session', 'card-1', 'terminal-input', payload]]);
-  by(f.render(), 'aria-expanded', false).props.onClick();
-  assert.equal(terminal().props.frame, frame);
-  assert.equal(f.calls.length, 2);
-  f.view.decisions['card-1'] = { phase: 'succeeded', data: { attempt: 1, stdout: 'Done', exitCode: 0 } };
-  assert.equal(terminal().props.enabled, false);
-  assert.equal(terminal().props.text, 'Done');
-  assert.equal(terminal().props.appendOutput('Done'), true);
+
+  const finalFrame = frame('Continue? y\r\nDone');
+  // Final projections revoke input even if readiness has not been cleared.
+  f.view.decisions['card-1'] = { phase: 'succeeded', data: { attempt: 1, terminalMode: 'command', terminalReady: true,
+    stdout: 'Done', terminalFrame: finalFrame, exitCode: 0, truncated: true } };
+  const finished = f.render();
+  const { props: result } = terminal(finished);
+  assert.equal(result.frame, finalFrame);
+  assert.equal(result.enabled, false);
+  assert.equal(result.active, false);
+  assert.equal(result.truncated, true);
+  assert.ok(finished.some(n => n.children.includes('exitCode') && n.children.includes('0')));
+  assert.equal(result.appendOutput(result.text), true);
   assert.deepEqual(f.appended, ['Done']);
   f.replaceBinding();
   const refused = await live.send(live.callId, 'terminal-input', { ...payload, id: randomUUID() });
   assert.equal(refused.reason, 'stale-attempt');
-  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.calls, [['session', 'card-1', 'run', undefined], ['session', 'card-1', 'terminal-input', payload]]);
+});
+
+test('the interactive card keeps the same Bash terminal writable after its first command exits', async () => {
+  const f = await dockFixture((_session, callId, verb, payload) => ({ ok: true, value: verb === 'terminal-input'
+    ? { status: 'settled', decision: { callId, phase: 'running', data: { inputId: payload.id } } }
+    : { status: 'accepted' } }));
+  Object.assign(f.proposal.details, { interactive: true, command: 'bash run.sh' });
+  const trusted = { nativeEvent: { isTrusted: true } };
+  const initial = f.render();
+  assert.ok(initial.some(n => n.children.includes('interactiveShellHint')));
+  assert.equal(by(initial, 'aria-label', 'syncShellResult').props.checked, false);
+  initial.find(n => n.type === 'select').props.onChange({ ...trusted, currentTarget: { value: 'bash' } });
+  const plainBash = f.render();
+  assert.ok(plainBash.some(n => n.children.includes('interactiveShellHint')));
+  assert.ok(plainBash.some(n => n.children.includes('bashHint')));
+  assert.equal(by(plainBash, 'className', 'dsh-run-send-result').props.title, 'sendShellResultHint');
+  by(plainBash, 'aria-label', 'syncShellResult').props.onChange({ ...trusted, currentTarget: { checked: true } });
+  by(f.render(), 'aria-label', 'run').props.onClick(trusted);
+  const submitting = terminal(f.render()).props;
+  assert.equal(submitting.command, 'bash run.sh');
+  assert.equal(submitting.attempt, 1);
+  assert.equal(submitting.enabled, false);
+
+  const data = { attempt: 1, executor: 'bash', terminalMode: 'shell', terminalReady: true,
+    liveOutput: { terminalFrame: frame('Running the reviewed command…') } };
+  f.view.decisions['card-1'] = { phase: 'running', data };
+  assert.equal(terminal(f.render()).props.enabled, true);
+  const prompt = frame('Reviewed command exited with status 7\r\n$ ');
+  data.liveOutput = { terminalFrame: prompt };
+  const afterFirst = f.render();
+  const { props: ongoing } = terminal(afterFirst);
+  assert.equal(ongoing.key, submitting.key);
+  assert.equal(ongoing.frame, prompt);
+  assert.equal(ongoing.enabled, true);
+  assert.equal(ongoing.active, true);
+  assert.ok(by(afterFirst, 'aria-label', 'stop'));
+  assert.equal(by(afterFirst, 'aria-label', 'rerun'), undefined);
+  assert.ok(afterFirst.some(n => n.children.includes('interactiveShellActive')));
+  assert.equal(afterFirst.some(n => n.children.includes('shellExitCode') || n.children.includes('exitCode')), false);
+  const payload = { attempt: 1, id: randomUUID(), data: 'echo more\r' };
+  await ongoing.send(ongoing.callId, 'terminal-input', payload);
+
+  const shellFrame = frame('$ echo more\r\nmore\r\n$ exit');
+  f.view.decisions['card-1'] = { phase: 'succeeded', data: { attempt: 1, executor: 'bash', terminalMode: 'shell',
+    terminalFrame: shellFrame, stdout: '$ echo more\nmore\n$ exit', exitCode: 0 } };
+  const exited = f.render();
+  assert.equal(terminal(exited).props.frame, shellFrame);
+  assert.equal(terminal(exited).props.enabled, false);
+  assert.equal(terminal(exited).props.active, false);
+  assert.ok(exited.some(n => n.children.includes('shellExitCode') && n.children.includes('0')));
+  assert.equal(by(exited, 'aria-label', 'syncShellResult').props.checked, false);
+  assert.equal(by(exited, 'aria-label', 'stop'), undefined);
+  assert.deepEqual(f.calls, [['session', 'card-1', 'run', { executor: 'bash', sendResult: true }], ['session', 'card-1', 'terminal-input', payload]]);
+});
+
+test('only a pointer click outside the card folds the active inline terminal', async () => {
+  const f = await dockFixture();
+  const terminalFrame = frame('Waiting');
+  f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 1, terminalMode: 'command', terminalReady: true,
+    liveOutput: { terminalFrame } } };
+  const nodes = f.render();
+  let onClick;
+  const doc = {
+    addEventListener(type, callback, capture) {
+      assert.equal(type, 'click');
+      assert.equal(capture, true);
+      onClick = callback;
+    },
+    removeEventListener(type, callback, capture) {
+      assert.deepEqual([type, callback, capture], ['click', onClick, true]);
+    },
+  };
+  const card = { ownerDocument: doc };
+  by(nodes, 'data-user-run-card', '').props.ref.current = card;
+  const cleanup = f.effects[0]();
+  onClick({ detail: 1, composedPath: () => [terminal(nodes), card, doc] });
+  assert.equal(terminal(f.render()).props.frame, terminalFrame);
+  onClick({ detail: 0, composedPath: () => [doc] });
+  assert.ok(terminal(f.render()));
+  onClick({ detail: 1, composedPath: () => [doc] });
+  const folded = f.render();
+  assert.equal(terminal(folded), undefined);
+  assert.ok(by(folded, 'aria-label', 'stop'));
+  cleanup();
+  by(folded, 'aria-expanded', false).props.onClick();
+  assert.equal(terminal(f.render()).props.frame, terminalFrame);
+  assert.deepEqual(f.calls, []);
 });
 
 test('an active inline terminal stays on its own card when a new card arrives', async () => {
   const f = await dockFixture();
   f.proposal.details.interactive = true;
   by(f.render(), 'aria-label', 'run').props.onClick({ nativeEvent: { isTrusted: true } });
-  f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 1, liveOutput: { stdout: 'Still running' } } };
+  const terminalFrame = frame('Still running');
+  f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 1, terminalMode: 'shell', terminalReady: true,
+    liveOutput: { terminalFrame } } };
   f.view.proposals['card-2'] = { ...f.proposal, title: 'New card', callId: 'card-2', turn: 2 };
-  const terminal = f.render().find(n => n.type === 'card-terminal');
-  assert.equal(terminal.props.callId, 'card-1');
-  assert.equal(terminal.props.text, 'Still running');
+  const active = terminal(f.render()).props;
+  assert.equal(active.callId, 'card-1');
+  assert.equal(active.frame, terminalFrame);
+  assert.equal(active.enabled, true);
   assert.equal(f.calls.length, 1);
 });

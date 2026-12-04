@@ -1,4 +1,8 @@
 const BASH = '/bin/bash';
+const BASH_OPTIONS = ['--noprofile', '--norc', '-p'];
+// Run the reviewed bytes once as a foreground child. A script's exit, exec, or set -e cannot exit the parent Bash.
+const FIRST_COMMAND = 'unset PROMPT_COMMAND; /bin/bash --noprofile --norc -p -c "$1"; '
+  + '__dsh_status=$?; set --; if (( __dsh_status != 0 )); then printf "\\n[exit %d]\\n" "$__dsh_status"; fi; unset __dsh_status';
 const COLS = 100, ROWS = 18, SCROLLBACK = 120;
 const OUTPUT_CHARS = 8192;
 const SAMPLE_MS = 400;
@@ -43,12 +47,15 @@ export function terminalInput(payload) {
   }
 }
 
-// This is a PTY for one reviewed command, not an unrestricted sidebar shell.
-export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy, signal, { current, ready, output, onError }) {
+export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy, controller, { current, ready, output, onError }) {
+  const { signal } = controller;
   if (!subprocess?.spawnTerminal || !subprocess?.terminalEnvironment) return { phase: 'terminal-unavailable' };
   const { platform } = await subprocess.terminalEnvironment(signal);
   if (platform !== 'posix') return { phase: 'terminal-unavailable' };
-  const argv = [BASH, '--noprofile', '--norc', '-p', '-c', draft.command];
+  const interactive = draft.interactive === true;
+  const argv = [BASH, ...BASH_OPTIONS, ...(interactive ? ['-i', '-s', '--'] : ['-c']), draft.command];
+  const env = { BASH_ENV: '/dev/null', ENV: '/dev/null', HISTFILE: '/dev/null', INPUTRC: '/dev/null' };
+  if (interactive) Object.assign(env, { PROMPT_COMMAND: FIRST_COMMAND, PS1: '\\w\\$ ', PS2: '> ', BASH_SILENCE_DEPRECATION_WARNING: '1' });
   let launchArgv = argv;
   if (policy.mode === 'workspace-write') {
     const confined = await sandbox?.confine?.(argv, policy, signal);
@@ -76,7 +83,7 @@ export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy
   const close = () => stop ??= Promise.resolve().then(() => handle?.terminate());
   try {
     handle = await subprocess.spawnTerminal({ argv: launchArgv, cwd: draft.workdir,
-      env: { BASH_ENV: '/dev/null', ENV: '/dev/null' }, cols: COLS, rows: ROWS, terminalType: 'xterm-256color', graceMs: 2000, signal });
+      env, cols: COLS, rows: ROWS, terminalType: 'xterm-256color', graceMs: 2000, signal });
     const done = handle.done.finally(() => { live = false; });
     // Await each parser write before reading the next chunk to apply stream backpressure.
     drain = (async () => {
@@ -103,7 +110,12 @@ export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy
     });
     let previous;
     const sample = () => {
-      if (signal.aborted || sampled === revision) return;
+      if (signal.aborted) return;
+      // A PTY cannot change its sandbox after creation, so end it if its authorization has changed.
+      let authorized = false;
+      try { authorized = current(); } catch (error) { onError(error); }
+      if (!authorized) { controller.abort(); return; }
+      if (sampled === revision) return;
       try {
         const next = snapshot(terminal, serialize, lost);
         sampled = revision;
