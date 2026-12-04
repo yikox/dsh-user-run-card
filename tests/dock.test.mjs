@@ -22,7 +22,8 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
       return [values[i], value => { values[i] = typeof value === 'function' ? value(values[i]) : value; }];
     },
   };
-  const plugin = createClient(react, props => h('terminal-page', props));
+  const cardTerminal = props => h('card-terminal', props);
+  const plugin = createClient(react, cardTerminal);
   const services = {
     effect: fn => fn(), locale: { register() {} }, actionCards: { register() {} },
     sessions: { binding: id => id === 'session' ? currentBinding : undefined },
@@ -69,7 +70,7 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
       return next;
     }, t: key => key, useSession: select => select({ running: busy }) }));
   };
-  return { descriptor, calls, render, proposal, view, layoutEffects, appended, getDraft: () => draft,
+  return { descriptor, calls, render, proposal, view, layoutEffects, appended, cardTerminal, getDraft: () => draft,
     lockDraft: () => { draftResult = 'blocked'; }, replaceBinding: () => { currentBinding = { sessionId: 'session' }; } };
 }
 const by = (nodes, attr, value) => nodes.find(node => node.props[attr] === value);
@@ -421,37 +422,40 @@ test('a revision shows its original title and its own separate, unapproved comma
   assert.deepEqual(f.calls, []);
 });
 
-test('a trusted Run opens the reviewed command in the dedicated terminal page without a second launch', async () => {
+test('a trusted Run embeds the reviewed command in the card without a second launch', async () => {
   const f = await dockFixture((_sessionId, callId, verb, payload) => ({ ok: true, value: verb === 'terminal-input'
     ? { status: 'settled', decision: { callId, phase: 'running', data: { inputId: payload.id } } }
     : { status: 'accepted' } }));
-  const page = () => f.render().find(n => n.type === 'terminal-page');
+  const terminal = () => f.render().find(n => n.type === 'card-terminal');
   Object.assign(f.proposal.details, { interactive: true, command: 'bash run.sh' });
   const play = by(f.render(), 'aria-label', 'run');
   play.props.onClick({ nativeEvent: { isTrusted: false } });
-  assert.equal(page(), undefined);
+  assert.equal(terminal(), undefined);
   play.props.onClick({ nativeEvent: { isTrusted: true } });
-  assert.equal(page().props.command, 'bash run.sh');
-  assert.equal(page().props.enabled, false);
+  const details = f.render().find(n => n.props.className === 'dsh-run-content');
+  assert.ok(details.children.some(n => n?.type === f.cardTerminal));
+  assert.equal(terminal().props.command, 'bash run.sh');
+  assert.equal(terminal().props.attempt, 1);
+  assert.equal(terminal().props.enabled, false);
   const frame = { cols: 100, rows: 18, screen: '\x1b[32mContinue?\x1b[0m' };
   f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 1, terminalReady: true,
     liveOutput: { stdout: 'Continue?', terminalFrame: frame } } };
-  const live = page().props;
+  const live = terminal().props;
   assert.equal(live.frame, frame);
   assert.equal(live.enabled, true);
   assert.equal(live.appendOutput, undefined);
   const payload = { attempt: 1, id: randomUUID(), data: 'y\r' };
   await live.send(live.callId, 'terminal-input', payload);
-  live.close();
-  assert.equal(page(), undefined);
+  by(f.render(), 'aria-expanded', true).props.onClick();
+  assert.equal(terminal(), undefined);
   assert.deepEqual(f.calls, [['session', 'card-1', 'run', undefined], ['session', 'card-1', 'terminal-input', payload]]);
-  f.render().find(n => n.type === 'button' && n.children.includes('openTerminal')).props.onClick();
-  assert.equal(page().props.frame, frame);
+  by(f.render(), 'aria-expanded', false).props.onClick();
+  assert.equal(terminal().props.frame, frame);
   assert.equal(f.calls.length, 2);
   f.view.decisions['card-1'] = { phase: 'succeeded', data: { attempt: 1, stdout: 'Done', exitCode: 0 } };
-  assert.equal(page().props.enabled, false);
-  assert.equal(page().props.text, 'Done');
-  assert.equal(page().props.appendOutput('Done'), true);
+  assert.equal(terminal().props.enabled, false);
+  assert.equal(terminal().props.text, 'Done');
+  assert.equal(terminal().props.appendOutput('Done'), true);
   assert.deepEqual(f.appended, ['Done']);
   f.replaceBinding();
   const refused = await live.send(live.callId, 'terminal-input', { ...payload, id: randomUUID() });
@@ -459,18 +463,14 @@ test('a trusted Run opens the reviewed command in the dedicated terminal page wi
   assert.equal(f.calls.length, 2);
 });
 
-test('the terminal page keeps the correct card selected when a new card arrives', async () => {
+test('an active inline terminal stays on its own card when a new card arrives', async () => {
   const f = await dockFixture();
   f.proposal.details.interactive = true;
   by(f.render(), 'aria-label', 'run').props.onClick({ nativeEvent: { isTrusted: true } });
-  f.view.decisions['card-1'] = { phase: 'succeeded', data: { attempt: 1, stdout: 'Done' } };
+  f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 1, liveOutput: { stdout: 'Still running' } } };
   f.view.proposals['card-2'] = { ...f.proposal, title: 'New card', callId: 'card-2', turn: 2 };
-  const open = f.render().find(n => n.type === 'terminal-page');
-  assert.equal(open.props.callId, 'card-1');
-  assert.equal(open.props.text, 'Done');
-  open.props.close();
-  const closed = f.render();
-  assert.equal(closed.some(n => n.type === 'terminal-page'), false);
-  assert.ok(closed.some(n => n.children.includes('New card')));
+  const terminal = f.render().find(n => n.type === 'card-terminal');
+  assert.equal(terminal.props.callId, 'card-1');
+  assert.equal(terminal.props.text, 'Still running');
   assert.equal(f.calls.length, 1);
 });

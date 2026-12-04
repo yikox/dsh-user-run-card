@@ -1,4 +1,4 @@
-export function createClient({ createElement: h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState }, TerminalPage) {
+export function createClient({ createElement: h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState }, CardTerminal) {
   const zh = {
     panel: '运行请求', pending: '待运行', busy: '等会话空闲后再运行', other: '其他运行请求', dismissed: '未运行', replaced: '已被新请求替换',
     executor: '执行器', workdir: '目录', script: '脚本', command: '命令',
@@ -18,7 +18,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     cardRunning: '运行卡执行中', cardFinished: '运行卡已结束',
     insertStdout: '将标准输出填入输入框', insertStderr: '将错误输出填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
     interactive: '交互', terminal: '终端', insertTerminal: '将终端输出填入输入框', terminalInput: '终端键盘输入',
-    terminalPage: '交互终端', openTerminal: '打开终端', closeTerminal: '返回会话', terminalInputPaused: '终端输入暂不可用',
+    terminalInputPaused: '终端输入暂不可用',
     'terminal-unavailable': '交互终端不可用。未切换到普通终端。',
     'terminal-input-unavailable': '输入未送出。请查看当前运行状态。', 'terminal-input-unconfirmed': '未确认输入，请先查看终端；未自动重发。',
     attempt: '运行次数', revision: '修订', revisedFrom: '修订自',
@@ -53,7 +53,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     cardRunning: 'Run card in progress', cardFinished: 'Run card finished',
     insertStdout: 'Add standard output to the prompt', insertStderr: 'Add standard error to the prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
     interactive: 'Interactive', terminal: 'Terminal', insertTerminal: 'Add terminal output to the prompt', terminalInput: 'Terminal keyboard input',
-    terminalPage: 'Interactive terminal', openTerminal: 'Open terminal', closeTerminal: 'Back to conversation', terminalInputPaused: 'Terminal input unavailable',
+    terminalInputPaused: 'Terminal input unavailable',
     'terminal-unavailable': 'The interactive terminal is unavailable. No ordinary shell was opened.',
     'terminal-input-unavailable': 'Input was not sent. Check the current run.', 'terminal-input-unconfirmed': 'Input unconfirmed. Check the terminal; nothing was resent.',
     attempt: 'Attempt', revision: 'Revision', revisedFrom: 'Revises',
@@ -113,9 +113,6 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
 .dsh-run-stream-wrap[data-insertable] .dsh-run-stream { padding-right:40px; }
 .dsh-run-insert { position:absolute; top:4px; right:9px; width:24px; height:24px; }
 .dsh-run-insert-feedback { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-[data-run-terminal] { padding-top:6px; }
-[data-run-terminal] pre.dsh-run-stream { max-height:min(32vh,255px); white-space:pre; overflow-wrap:normal; }
-.dsh-run-open-terminal { margin:4px 0 0; font:inherit; font-size:12px; color:var(--dsw-alias-label-secondary); text-decoration:underline; }
 .dsh-run-tag { flex:none; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-options { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; margin:4px 0 2px; font-size:12px; }
 .dsh-run-options label { display:inline-flex; align-items:center; gap:6px; }
@@ -150,7 +147,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     const following = useRef(true);
     const [feedback, setFeedback] = useState(null);
     const label = t(channel);
-    const insertLabel = t({ stdout: 'insertStdout', stderr: 'insertStderr', terminal: 'insertTerminal' }[channel]);
+    const insertLabel = t(channel === 'stdout' ? 'insertStdout' : 'insertStderr');
     useLayoutEffect(() => {
       if (ref.current && following.current) ref.current.scrollTop = ref.current.scrollHeight;
     }, [text]);
@@ -174,15 +171,13 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
           title: feedback === 'insertBlocked' ? t(feedback) : insertLabel, onClick: insert }, insertIcon()) : null,
         appendOutput ? h('span', { className: 'dsh-run-insert-feedback', 'aria-live': 'polite' }, feedback ? t(feedback) : '') : null));
   }
-  function OutputPane({ data, open, setOpen, spinning, appendOutput, terminal, t }) {
+  function OutputPane({ data, open, setOpen, spinning, appendOutput, t }) {
     const stdout = typeof data?.stdout === 'string' ? data.stdout : '';
     const stderr = typeof data?.stderr === 'string' ? data.stderr : '';
-    const channel = terminal ? 'terminal' : 'stdout';
-    return h('details', { className: 'dsh-run-output', 'data-run-terminal': terminal ? '' : undefined,
-      open, onToggle: event => setOpen(event.currentTarget.open) },
-      h('summary', null, t(terminal ? 'terminal' : 'output')),
+    return h('details', { className: 'dsh-run-output', open, onToggle: event => setOpen(event.currentTarget.open) },
+      h('summary', null, t('output')),
       open ? [
-        stdout ? h(OutputText, { key: channel, channel, text: stdout, appendOutput, t }) : null,
+        stdout ? h(OutputText, { key: 'stdout', channel: 'stdout', text: stdout, appendOutput, t }) : null,
         stderr ? h(OutputText, { key: 'stderr', channel: 'stderr', text: stderr, appendOutput, t }) : null,
         !stdout && !stderr && data?.truncated !== true ? h('p', { key: 'empty' }, t(spinning ? 'waitingOutput' : 'emptyOutput')) : null,
         data?.truncated === true ? h('p', { key: 'truncated' }, t('truncated')) : null,
@@ -206,7 +201,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     return observed;
   }
 
-  function useRunActions({ proposal, decision, agentBusy, send, executionAvailable, openTerminal }) {
+  function useRunActions({ proposal, decision, agentBusy, send, executionAvailable }) {
     const { callId, action } = proposal;
     const [submission, setSubmission] = useState(null);
     const [other, setOther] = useState(null);
@@ -258,7 +253,6 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
         setSendResultAttempt(null);
       }
       setSubmission({ ...marker, state: 'requesting' });
-      if (verb === 'run') openTerminal?.();
       const markUnconfirmed = code => {
         const errorCode = typeof code === 'string' && errorCodePattern.test(code) ? code : undefined;
         setSubmission({ ...marker, state: 'unconfirmed', errorCode });
@@ -349,9 +343,10 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
   }
 
   function RunDetails({ id, expanded, proposal, revisedFrom, run, viewAttempt, codeOpen, setCodeOpen,
-    outputOpen, setOutputOpen, appendOutput, t }) {
-    const { workdir, command, scriptPath } = proposal.details;
+    outputOpen, setOutputOpen, agentBusy, send, appendOutput, t }) {
+    const { workdir, command, scriptPath, interactive } = proposal.details;
     const { phase, pending, unconfirmed, canDismiss, data, errorCode } = run;
+    const output = isActive(phase) ? data.liveOutput : data;
     return h('div', { id, className: 'dsh-run-content', hidden: !expanded }, expanded ? [
       h('div', { key: 'inputs', className: 'dsh-run-inputs' },
         h('span', null, t('workdir'), ': ', h('code', { dir: 'ltr' }, workdir)),
@@ -368,18 +363,21 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
       typeof data.exitCode === 'number' ? h('div', { key: 'exit' }, t('exitCode'), ': ', String(data.exitCode)) : null,
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
       data.autoSendUnconfirmed === true ? h('p', { key: 'autoSendUnconfirmed', role: 'status' }, t('autoSendUnconfirmed')) : null,
-      run.spinning || run.final ? h(OutputPane, { key: 'output-' + viewAttempt, data: isActive(phase) ? data.liveOutput : data,
-        terminal: proposal.details.interactive === true, appendOutput: proposal.details.interactive && !run.final ? undefined : appendOutput,
-        open: outputOpen, setOpen: setOutputOpen, spinning: run.spinning, t }) : null,
+      run.spinning || run.final ? interactive === true
+        ? h(CardTerminal, { key: 'terminal-' + viewAttempt, callId: proposal.callId, attempt: viewAttempt, command,
+          frame: output?.terminalFrame, text: output?.stdout, truncated: output?.truncated === true, active: run.spinning,
+          enabled: run.executionAvailable && !agentBusy && run.canStop && data.terminalReady === true && run.auxiliary !== 'stopping',
+          send, appendOutput: run.final && !run.spinning ? appendOutput : undefined, t })
+        : h(OutputPane, { key: 'output-' + viewAttempt, data: output,
+          appendOutput, open: outputOpen, setOpen: setOutputOpen, spinning: run.spinning, t }) : null,
     ] : null);
   }
 
-  function RunRow({ proposal, decision, revisedFrom, agentBusy, send, appendOutput, t, openTerminal, closeTerminal,
-    terminalOpen = false, primary = false, executionAvailable = false }) {
+  function RunRow({ proposal, decision, revisedFrom, agentBusy, send, appendOutput, t, primary = false, executionAvailable = false }) {
     const controls = useId();
     const cardRef = useRef(null);
     const [panes, setPanes] = useState(null);
-    const run = useRunActions({ proposal, decision, agentBusy, send, executionAvailable, openTerminal });
+    const run = useRunActions({ proposal, decision, agentBusy, send, executionAvailable });
     const viewAttempt = run.spinning && !isActive(run.phase) ? run.attempt + 1 : run.attempt;
     const choices = panes?.attempt === viewAttempt ? panes : undefined;
     const expanded = run.phase !== 'removed' && (choices?.expanded ?? (run.spinning || (primary && (run.pending || run.final))));
@@ -399,7 +397,6 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
       return () => doc.removeEventListener('click', collapse, true);
     }, [expanded, setPane]);
     if (run.phase === 'removed') return null;
-    const terminalData = isActive(run.phase) ? run.data.liveOutput : run.data;
     return h('section', { ref: cardRef, className: 'dsh-run-row', 'data-user-run-card': '', 'data-run-phase': run.visiblePhase, 'aria-busy': run.spinning },
       h('div', { className: 'dsh-run-head' },
         h('button', { type: 'button', className: 'dsh-run-toggle', 'aria-expanded': expanded, 'aria-controls': controls,
@@ -412,20 +409,9 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
           h('span', { className: 'dsh-run-chevron' }, chevronIcon(expanded))),
         h(RowAction, { run, agentBusy, t })),
       h(RunOptions, { run, t }),
-      openTerminal && (run.spinning || run.final || run.unconfirmed) ? h('button', {
-        type: 'button', className: 'dsh-run-open-terminal', onClick: openTerminal,
-      }, t('openTerminal')) : null,
       h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, viewAttempt, codeOpen,
         setCodeOpen: value => setPane('code', value), outputOpen: choices?.output ?? true, setOutputOpen: value => setPane('output', value),
-        appendOutput, t }),
-      terminalOpen ? h(TerminalPage, {
-        key: viewAttempt, callId: proposal.callId, attempt: run.attempt, title: proposal.title, command: proposal.details.command,
-        workdir: proposal.details.workdir, status: run.status, frame: terminalData?.terminalFrame, text: terminalData?.stdout,
-        truncated: terminalData?.truncated === true, enabled: executionAvailable && !agentBusy && run.canStop
-          && run.data.terminalReady === true && run.auxiliary !== 'stopping',
-        send, close: closeTerminal, canStop: run.canStop && run.auxiliary !== 'stopping', stop: event => void run.control('stop', event),
-        appendOutput: run.final && !run.spinning ? appendOutput : undefined, t,
-      }) : null);
+        agentBusy, send, appendOutput, t }));
   }
 
   function RunHistory({ history, row, t }) {
@@ -436,7 +422,6 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
   }
 
   function Dock({ useProjection, useSession, send, appendOutput, t }) {
-    const [terminal, setTerminal] = useState(null);
     const view = useProjection('actionCards');
     const executionAvailable = useProjection('agentPreset') === PRESET;
     const agentBusy = useSession(session => session.running) ?? false;
@@ -445,17 +430,11 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     const byId = new Map(all.map(proposal => [proposal.callId, proposal]));
     const proposals = all.filter(p => decisions[p.callId]?.phase !== 'removed')
       .sort((a, b) => b.turn - a.turn || a.callId.localeCompare(b.callId));
-    // Keep a historical run mounted in its original list position while its page is open.
-    const opened = proposals.find(p => p.callId === terminal?.callId);
-    const primary = (opened && proposals.find(p => p.callId === terminal.primaryId))
-      ?? proposals.find(p => isActive(decisions[p.callId]?.phase)) ?? proposals[0];
+    const primary = proposals.find(p => isActive(decisions[p.callId]?.phase)) ?? proposals[0];
     if (!primary) return all.length ? h('style', null, STYLE) : null;
     const history = proposals.filter(p => p !== primary);
     const row = proposal => h(RunRow, { key: proposal.callId, proposal, decision: decisions[proposal.callId], agentBusy,
-      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, primary: proposal === primary, executionAvailable,
-      openTerminal: proposal.details.interactive === true
-        ? () => setTerminal({ callId: proposal.callId, primaryId: primary.callId }) : undefined,
-      terminalOpen: proposal === opened, closeTerminal: () => setTerminal(null) });
+      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, primary: proposal === primary, executionAvailable });
     return h('section', { 'data-user-run-dock': '', 'aria-label': t('panel') },
       h('style', null, STYLE), row(primary), history.length ? h(RunHistory, { history, row, t }) : null);
   }

@@ -7,31 +7,23 @@ const INPUT_UNAVAILABLE = 'terminal-input-unavailable';
 const INPUT_UNCONFIRMED = 'terminal-input-unconfirmed';
 const FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const STYLE = `
-dialog[data-run-terminal-page] {
-  position:fixed; inset:0; box-sizing:border-box; margin:0; border:0;
-  width:100%; height:100%; max-width:none; max-height:none; padding:clamp(8px, 2vw, 20px);
-  background:var(--dsw-specific-menu,#17191d); color:var(--dsw-alias-label-primary,#eee);
-}
-dialog[data-run-terminal-page][open] { display:flex; flex-direction:column; gap:8px; }
-.dsh-terminal-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.dsh-terminal-header h2 { margin:0; flex:1; font-size:1rem; overflow-wrap:anywhere; min-width:0; }
-.dsh-terminal-header button {
-  color:inherit; background:transparent; border:1px solid var(--dsw-alias-border-l1,#777);
-  border-radius:var(--dsw-radius-sm,4px); padding:4px 8px; font:inherit; cursor:pointer;
-}
-.dsh-terminal-header button:hover { background:var(--dsw-alias-hover-l1,#8883); }
-.dsh-terminal-meta { margin:0; max-height:12vh; overflow:auto; overflow-wrap:anywhere; }
-.dsh-terminal-command,.dsh-terminal-screen,.dsh-terminal-text {
-  box-sizing:border-box; margin:0; border-radius:var(--dsw-radius-sm,4px);
+.dsh-card-terminal { margin:4px 0 0; min-width:0; overflow:hidden; }
+.dsh-card-terminal .dsh-terminal-command,.dsh-terminal-screen,.dsh-card-terminal .dsh-terminal-text {
+  box-sizing:border-box; margin:0; border:0;
   background:#101114; color:#eaeaea; font:13px/1.4 ${FONT};
   overflow:auto; overscroll-behavior:contain;
 }
-.dsh-terminal-command,.dsh-terminal-text { padding:8px; white-space:pre-wrap; overflow-wrap:anywhere; }
-.dsh-terminal-command { max-height:26vh; }
-.dsh-terminal-screen,.dsh-terminal-text { flex:1; min-height:0; min-width:0; }
+.dsh-card-terminal .dsh-terminal-command,.dsh-card-terminal .dsh-terminal-text {
+  padding:6px 8px; white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.dsh-card-terminal .dsh-terminal-command { max-height:6em; border-radius:var(--dsw-radius-sm,4px) var(--dsw-radius-sm,4px) 0 0; }
+.dsh-terminal-screen,.dsh-card-terminal .dsh-terminal-text {
+  height:clamp(120px,25vh,240px); border-radius:0 0 var(--dsw-radius-sm,4px) var(--dsw-radius-sm,4px);
+}
 .dsh-terminal-screen > .xterm { width:max-content; min-width:100%; padding:0; }
-.dsh-terminal-notice { margin:0; font-size:0.85em; }
+.dsh-card-terminal .dsh-terminal-notice { margin:4px 0; color:var(--dsw-alias-label-secondary); }
 .dsh-terminal-notice:empty { display:none; }
+.dsh-terminal-insert { margin-top:4px; font:inherit; color:var(--dsw-alias-label-secondary); }
 `;
 
 const sameSize = (a, b) => a?.cols === b?.cols && a?.rows === b?.rows;
@@ -59,7 +51,7 @@ function splitInput(data, slots) {
   return chunks;
 }
 
-function openScreen(node, dialog, initialFocus, { Terminal, FitAddon }, callId, attempt, setNotice) {
+function openScreen(node, { Terminal, FitAddon }, callId, attempt, setNotice) {
   const xterm = new Terminal({
     disableStdin: true, scrollback: 120, fontFamily: FONT, fontSize: 13, minimumContrastRatio: 4.5,
     theme: { background: '#101114', foreground: '#eaeaea' },
@@ -72,9 +64,9 @@ function openScreen(node, dialog, initialFocus, { Terminal, FitAddon }, callId, 
   const guards = [8, 52].map(code => xterm.parser.registerOscHandler(code, () => true));
   const queue = [];
   let disposed = false, pending = false, blocked = false, transmit, lastSize;
-  let painting = false, nextFrame, paintedFrame, focused = false;
+  let painting = false, nextFrame, paintedFrame;
   let gesture, gestureAt = -Infinity, imeAt = -Infinity;
-  const live = () => !disposed && dialog.open;
+  const live = () => !disposed;
   const writable = () => live() && !!transmit && !blocked;
   const typing = () => writable() && !!paintedFrame && !painting;
   const room = () => INPUT_LIMIT - queue.length - Number(pending);
@@ -86,10 +78,6 @@ function openScreen(node, dialog, initialFocus, { Terminal, FitAddon }, callId, 
 
   function syncStdin() {
     xterm.options.disableStdin = !typing();
-    if (!focused && typing()) {
-      focused = true;
-      if (node.ownerDocument.activeElement === initialFocus) xterm.focus();
-    }
   }
 
   async function drain() {
@@ -144,6 +132,7 @@ function openScreen(node, dialog, initialFocus, { Terminal, FitAddon }, callId, 
     if (event.type === 'compositionend' || (event.type === 'keydown' && event.keyCode === 229)) imeAt = gestureAt;
   }
 
+  for (const type of BLOCKED_BROWSER_EVENTS) node.addEventListener(type, preventBrowserAction, true);
   for (const type of TYPED_EVENTS) node.addEventListener(type, arm, true);
   for (const type of NON_INPUT_EVENTS) node.addEventListener(type, disarm, true);
   const input = xterm.onData(data => {
@@ -210,6 +199,7 @@ function openScreen(node, dialog, initialFocus, { Terminal, FitAddon }, callId, 
       disposed = true;
       queue.length = 0;
       observer.disconnect();
+      for (const type of BLOCKED_BROWSER_EVENTS) node.removeEventListener(type, preventBrowserAction, true);
       for (const type of TYPED_EVENTS) node.removeEventListener(type, arm, true);
       for (const type of NON_INPUT_EVENTS) node.removeEventListener(type, disarm, true);
       input.dispose();
@@ -224,33 +214,22 @@ function preventBrowserAction(event) {
   event.stopPropagation();
 }
 
-export function createTerminalPage(React, { Terminal, FitAddon, terminalCss }) {
-  const { createElement: h, useId, useLayoutEffect, useRef, useState } = React;
+export function createCardTerminal(React, { Terminal, FitAddon, terminalCss }) {
+  const { createElement: h, useLayoutEffect, useRef, useState } = React;
   const css = terminalCss + '\n' + STYLE;
 
-  function Page({ callId, attempt, title, command, workdir, status, frame, text, truncated, enabled, send, close, canStop, stop, appendOutput, t }) {
-    const heading = useId();
-    const dialog = useRef(null), host = useRef(null), closeButton = useRef(null), screen = useRef(null);
+  return function CardTerminal({ callId, attempt, command, frame, text, truncated, active, enabled, send, appendOutput, t }) {
+    const host = useRef(null), screen = useRef(null);
     const [notice, setNotice] = useState(null);
     const [feedback, setFeedback] = useState(null);
     const hasFrame = !!frame && validSize(frame) && typeof frame.screen === 'string';
     const { cols, rows, screen: snapshot } = hasFrame ? frame : {};
-    const active = enabled || canStop || status === 'running' || status === 'stopping' || status === 'submitting';
     const transmit = enabled && hasFrame ? send : undefined;
     const inputLabel = t('terminalInput');
 
     useLayoutEffect(() => {
-      const modal = dialog.current;
-      modal.showModal();
-      for (const type of BLOCKED_BROWSER_EVENTS) modal.addEventListener(type, preventBrowserAction, true);
-      return () => {
-        for (const type of BLOCKED_BROWSER_EVENTS) modal.removeEventListener(type, preventBrowserAction, true);
-        modal.close();
-      };
-    }, []);
-    useLayoutEffect(() => {
       if (!hasFrame) return;
-      const controller = openScreen(host.current, dialog.current, closeButton.current, { Terminal, FitAddon }, callId, attempt, setNotice);
+      const controller = openScreen(host.current, { Terminal, FitAddon }, callId, attempt, setNotice);
       screen.current = controller;
       return () => {
         screen.current = null;
@@ -264,35 +243,20 @@ export function createTerminalPage(React, { Terminal, FitAddon, terminalCss }) {
       screen.current?.setFrame({ cols, rows, screen: snapshot });
     }, [callId, attempt, hasFrame, cols, rows, snapshot]);
 
-    function closePage() {
-      screen.current?.setSend(undefined);
-      close();
-    }
-
     function insert(event) {
       if (!event.nativeEvent?.isTrusted) return;
       try { setFeedback(appendOutput(text) ? 'inserted' : 'insertBlocked'); } catch { setFeedback('insertBlocked'); }
     }
 
-    return h('dialog', { ref: dialog, 'data-run-terminal-page': '', 'aria-labelledby': heading,
-      onCancel: event => event.preventDefault() },
-    h('style', null, css),
-    h('header', { className: 'dsh-terminal-header' },
-      h('h2', { id: heading }, t('terminalPage'), title ? ' · ' + title : ''),
-      h('button', { ref: closeButton, type: 'button', onClick: closePage }, t('closeTerminal')),
-      canStop ? h('button', { type: 'button', disabled: status === 'stopping',
-        onClick: event => { if (event.nativeEvent?.isTrusted) stop(event); } }, t('stop')) : null,
-      !active && text && typeof appendOutput === 'function' ? h('button', { type: 'button', onClick: insert }, t('insertTerminal')) : null),
-    h('p', { className: 'dsh-terminal-meta' }, t(status), ' · ', h('code', { dir: 'ltr' }, workdir)),
-    h('pre', { className: 'dsh-terminal-command', dir: 'ltr', tabIndex: 0 }, '$ ' + command),
-    h('div', { ref: host, hidden: !hasFrame, className: 'dsh-terminal-screen', dir: 'ltr' }),
-    !hasFrame ? h('pre', { className: 'dsh-terminal-text', dir: 'ltr', tabIndex: 0 }, text || t(active ? 'waitingOutput' : 'emptyOutput')) : null,
-    truncated ? h('p', { className: 'dsh-terminal-notice' }, t('truncated')) : null,
-    h('p', { className: 'dsh-terminal-notice', role: 'status' },
-      feedback ? t(feedback) : notice ? t(notice) : active && !transmit ? t('terminalInputPaused') : ''));
-  }
-
-  return function TerminalPage(props) {
-    return h(Page, { ...props, key: JSON.stringify([props.callId, props.attempt]) });
+    return h('section', { className: 'dsh-card-terminal', 'data-run-terminal': '', 'aria-label': t('terminal') },
+      h('style', null, css),
+      h('pre', { className: 'dsh-terminal-command', dir: 'ltr', tabIndex: 0 }, '$ ' + command),
+      h('div', { ref: host, hidden: !hasFrame, className: 'dsh-terminal-screen', dir: 'ltr' }),
+      !hasFrame ? h('pre', { className: 'dsh-terminal-text', dir: 'ltr', tabIndex: 0 }, text || t(active ? 'waitingOutput' : 'emptyOutput')) : null,
+      !active && text && typeof appendOutput === 'function'
+        ? h('button', { type: 'button', className: 'dsh-terminal-insert', onClick: insert }, t('insertTerminal')) : null,
+      truncated ? h('p', { className: 'dsh-terminal-notice' }, t('truncated')) : null,
+      h('p', { className: 'dsh-terminal-notice', role: 'status' },
+        feedback ? t(feedback) : notice ? t(notice) : active && !transmit ? t('terminalInputPaused') : ''));
   };
 }
