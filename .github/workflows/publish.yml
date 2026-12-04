@@ -27,6 +27,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
+      - run: npm run build
 
   publish:
     needs: test
@@ -44,4 +45,5 @@ jobs:
           node-version: '24'
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run release -- --ci

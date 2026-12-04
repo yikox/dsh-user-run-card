@@ -3,11 +3,9 @@ const COLS = 100, ROWS = 18, SCROLLBACK = 120;
 const OUTPUT_CHARS = 8192;
 const SAMPLE_MS = 400;
 const UNSAFE_TEXT = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
-const KEYS = Object.freeze({ Enter: '\r', Backspace: '\x7f', Escape: '\x1b', Delete: '\x1b[3~',
-  PageUp: '\x1b[5~', PageDown: '\x1b[6~', Interrupt: '\x03', EndOfInput: '\x04' });
-const CURSOR = Object.freeze({ ArrowUp: 'A', ArrowDown: 'B', ArrowRight: 'C', ArrowLeft: 'D', Home: 'H', End: 'F' });
+const FRAME_BYTES = 32768;
 
-function snapshot(terminal, lost) {
+function snapshot(terminal, serialize, lost) {
   const buffer = terminal.buffer.active;
   const lines = [];
   for (let index = 0; index < buffer.length; index++) {
@@ -19,19 +17,30 @@ function snapshot(terminal, lost) {
     else lines.push(text);
   }
   const text = lines.join('\n').trimEnd().replace(UNSAFE_TEXT, '');
-  return { stdout: text.slice(-OUTPUT_CHARS).replace(/^[\udc00-\udfff]/u, ''), stderr: '',
-    truncated: lost || text.length > OUTPUT_CHARS };
+  const stdout = text.slice(-OUTPUT_CHARS).replace(/^[\udc00-\udfff]/u, '');
+  // Replay emulator state instead of forwarding arbitrary control sequences from the process.
+  let screen = serialize.serialize();
+  const clipped = Buffer.byteLength(screen, 'utf8') > FRAME_BYTES;
+  if (clipped) screen = serialize.serialize({ scrollback: 0 });
+  // Dense frames still leave a usable keyboard, with a plain-text view until the next smaller frame.
+  if (Buffer.byteLength(screen, 'utf8') > FRAME_BYTES) screen = stdout.replace(/\n/g, '\r\n');
+  return { stdout, stderr: '', truncated: lost || clipped || text.length > OUTPUT_CHARS,
+    terminalFrame: { cols: terminal.cols, rows: terminal.rows, screen } };
 }
 
 export function terminalInput(payload) {
-  if (!payload || Object.keys(payload).length !== 3 || !Number.isSafeInteger(payload.attempt) || payload.attempt <= 0
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)
     || !Object.hasOwn(payload, 'attempt') || !Object.hasOwn(payload, 'id')
+    || !Number.isSafeInteger(payload.attempt) || payload.attempt <= 0
     || typeof payload.id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(payload.id)) return undefined;
-  if (Object.hasOwn(payload, 'key') && typeof payload.key === 'string' && (Object.hasOwn(KEYS, payload.key) || Object.hasOwn(CURSOR, payload.key))) {
-    return { key: payload.key };
+  const { data, cols, rows } = payload;
+  const fields = Object.keys(payload).length;
+  if (fields === 3 && Object.hasOwn(payload, 'data') && typeof data === 'string' && data !== ''
+    && Buffer.byteLength(data, 'utf8') <= 4096) return { data };
+  if (fields === 4 && Object.hasOwn(payload, 'cols') && Object.hasOwn(payload, 'rows')
+    && Number.isInteger(cols) && cols >= 30 && cols <= 200 && Number.isInteger(rows) && rows >= 8 && rows <= 60) {
+    return { cols, rows };
   }
-  if (Object.hasOwn(payload, 'text') && typeof payload.text === 'string' && payload.text !== '' && Buffer.byteLength(payload.text, 'utf8') <= 4096
-    && !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/u.test(payload.text)) return { text: payload.text };
 }
 
 // This is a PTY for one reviewed command, not an unrestricted sidebar shell.
@@ -49,11 +58,16 @@ export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy
     }
     launchArgv = confined.argv;
   } else if (policy.mode !== 'danger-full-access') return { phase: 'terminal-unavailable' };
-  const { default: { Terminal } } = await import('@xterm/headless');
+  const [{ default: { Terminal } }, { SerializeAddon }] = await Promise.all([
+    import('@xterm/headless'), import('@xterm/addon-serialize'),
+  ]);
   signal.throwIfAborted();
   if (!current()) return { phase: 'workspace-changed' };
   const terminal = new Terminal({ cols: COLS, rows: ROWS, scrollback: SCROLLBACK, allowProposedApi: true });
+  const serialize = new SerializeAddon();
+  terminal.loadAddon(serialize);
   let lost = false, timer, drain, handle, stop, live = true;
+  let revision = 0, sampled = -1;
   const stopFailure = Promise.withResolvers();
   const abort = () => {
     live = false;
@@ -68,6 +82,7 @@ export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy
     drain = (async () => {
       for await (const chunk of handle.output) {
         await new Promise(resolve => terminal.write(chunk, resolve));
+        revision++;
         const buffer = terminal.buffer.active;
         if (buffer.type === 'normal' && buffer.baseY >= SCROLLBACK) lost = true;
       }
@@ -79,16 +94,22 @@ export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy
     if (signal.aborted) abort();
     ready(async input => {
       if (!live || signal.aborted) throw new Error('Terminal is not running');
-      if (input.text !== undefined) await handle.write(input.text.replace(/\n/g, '\r'));
-      else if (Object.hasOwn(KEYS, input.key)) await handle.write(KEYS[input.key]);
-      else await handle.write('\x1b' + (terminal.modes.applicationCursorKeysMode ? 'O' : '[') + CURSOR[input.key]);
+      if (input.data !== undefined) await handle.write(input.data);
+      else if (input.cols !== terminal.cols || input.rows !== terminal.rows) {
+        await handle.resize(input.cols, input.rows);
+        terminal.resize(input.cols, input.rows);
+        revision++;
+      }
     });
     let previous;
     const sample = () => {
-      if (signal.aborted) return;
+      if (signal.aborted || sampled === revision) return;
       try {
-        const next = snapshot(terminal, lost);
-        if (next.stdout === previous?.stdout && next.truncated === previous?.truncated) return;
+        const next = snapshot(terminal, serialize, lost);
+        sampled = revision;
+        const a = previous?.terminalFrame, b = next.terminalFrame;
+        if (next.stdout === previous?.stdout && next.truncated === previous?.truncated
+          && a?.screen === b?.screen && a?.cols === b?.cols && a?.rows === b?.rows) return;
         output(next);
         previous = next;
       } catch (error) { onError(error); }
@@ -99,7 +120,7 @@ export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy
     const [result] = await completed;
     const exitCode = Number.isInteger(result.exitCode) ? result.exitCode : null;
     const phase = signal.aborted ? 'interrupted' : exitCode === 0 ? 'succeeded' : 'failed';
-    return { phase, data: { exitCode, signal: result.signal ?? null, ...snapshot(terminal, lost) } };
+    return { phase, data: { exitCode, signal: result.signal ?? null, ...snapshot(terminal, serialize, lost) } };
   } finally {
     live = false;
     signal.removeEventListener('abort', abort);

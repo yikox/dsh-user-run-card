@@ -71,12 +71,13 @@ async function versionInfo(version) {
 }
 
 function checkArchive(version) {
+  npm(['run', 'build']);
   const [pack] = JSON.parse(npm(['pack', '--dry-run', '--json', '--ignore-scripts'], true));
   if (pack?.name !== packageName || pack.version !== version || typeof pack.integrity !== 'string'
     || !pack.integrity.startsWith('sha512-') || !Array.isArray(pack.files)) throw new Error('npm 预检未返回有效的安装包清单。');
   const files = new Set(pack.files.map(entry => entry.path));
-  const expected = ['package.json', 'README.md', 'client.js', 'cordis.patch.yml', 'src/host.mjs', 'skills/user-run-card/SKILL.md'];
-  const allowed = /^(?:package\.json|README\.md|LICENSE(?:\.md)?|client\.js|cordis\.patch\.yml|src\/[\w.-]+\.mjs|skills\/[\w-]+\/SKILL\.md)$/u;
+  const expected = ['package.json', 'README.md', 'dist/client.js', 'cordis.patch.yml', 'src/host.mjs', 'skills/user-run-card/SKILL.md'];
+  const allowed = /^(?:package\.json|README\.md|LICENSE(?:\.md)?|dist\/client\.js|cordis\.patch\.yml|src\/[\w.-]+\.mjs|skills\/[\w-]+\/SKILL\.md)$/u;
   if (expected.some(file => !files.has(file)) || [...files].some(file => !allowed.test(file))) {
     throw new Error('安装包文件范围有变化，未发布。请先检查 npm 预检清单：' + [...files].join(', '));
   }

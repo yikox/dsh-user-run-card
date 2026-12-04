@@ -552,7 +552,7 @@ async function ptyFixture(t) {
   const stdout = new PassThrough();
   const done = Promise.withResolvers();
   const ready = Promise.withResolvers();
-  const launch = [], inputs = [], confine = [];
+  const launch = [], inputs = [], sizes = [], confine = [];
   let closes = 0;
   const finish = (exitCode, signal = null) => { stdout.end(); done.resolve({ exitCode, signal }); };
   f.proposal.details = { ...f.proposal.details, command: 'read -r answer; printf "%s\\n" "$answer"', interactive: true };
@@ -563,6 +563,7 @@ async function ptyFixture(t) {
   const subprocess = { terminalEnvironment: async () => ({ platform: 'posix' }), async spawnTerminal(spec) {
     launch.push(spec);
     return { output: stdout, done: done.promise, async write(data) { inputs.push(data); },
+      async resize(cols, rows) { sizes.push([cols, rows]); },
       async terminate() { closes++; finish(null, 'SIGTERM'); } };
   } };
   f.agent.ctx.get = key => ({ sandbox, subprocess }[key]);
@@ -571,7 +572,7 @@ async function ptyFixture(t) {
     record(agent, decision);
     if (decision.data.terminalReady) ready.resolve();
   };
-  return { ...f, stdout, ready: ready.promise, launch, confine, sandbox, subprocess, inputs,
+  return { ...f, stdout, ready: ready.promise, launch, confine, sandbox, subprocess, inputs, sizes,
     exit: (status, signal) => finish(status, signal), closes: () => closes };
 }
 
@@ -582,7 +583,7 @@ test('interactive run confines the exact command, accepts only this attempt’s 
   assert.equal(isDraft({ ...p.details, interactive: false }), false);
   assert.equal(isDraft({ ...p.details, interactive: 'true' }), false);
   assert.equal(f.launch.length, 0);
-  assert.equal((await input({ text: 'y' })).reason, 'stale-attempt');
+  assert.equal((await input({ data: 'y' })).reason, 'stale-attempt');
   assert.equal((await f.click(p, 'run', { interactive: true })).reason, 'invalid-run');
   assert.equal((await f.click()).status, 'accepted');
   await f.ready;
@@ -593,23 +594,25 @@ test('interactive run confines the exact command, accepts only this attempt’s 
   assert.deepEqual(f.launch[0].env, { BASH_ENV: '/dev/null', ENV: '/dev/null' });
   assert.equal(f.specs.length, 0); // Never use the non-PTY executor as fallback.
   assert.match(f.runner.guard({ name: 'terminal_send', agent: f.agent }), /cannot/u);
-  assert.equal((await input({ attempt: 2, text: 'y' })).reason, 'stale-attempt');
-  assert.equal((await input({ text: '\x1b[A' })).reason, 'invalid-run');
-  assert.equal((await input({ text: '中'.repeat(1800) })).reason, 'invalid-run');
-  assert.equal((await input({ key: 'ArrowUp', command: 'other' })).reason, 'invalid-run');
+  assert.equal((await input({ attempt: 2, data: 'y' })).reason, 'stale-attempt');
+  assert.equal((await input({ cols: 500, rows: 15 })).reason, 'invalid-run');
+  assert.equal((await input({ data: '中'.repeat(1800) })).reason, 'invalid-run');
+  assert.equal((await input({ data: '\x1b[A', command: 'other' })).reason, 'invalid-run');
   f.agent.status = 'running';
-  assert.equal((await input({ text: 'y' })).reason, 'terminal-input-unavailable');
+  assert.equal((await input({ data: 'y' })).reason, 'terminal-input-unavailable');
   f.agent.status = 'idle';
   f.policy.mode = 'danger-full-access';
-  assert.equal((await input({ text: 'y' })).reason, 'terminal-input-unavailable');
+  assert.equal((await input({ data: 'y' })).reason, 'terminal-input-unavailable');
   f.policy.mode = 'workspace-write';
-  const msg = { attempt: 1, id: randomUUID(), text: '中文 y' };
+  const msg = { attempt: 1, id: randomUUID(), data: '中文 y' };
   const oldDecision = f.decisions[p.callId];
   assert.equal((await input(msg)).decision.data.inputId, msg.id);
   assert.equal((await input(msg)).decision.data.inputId, msg.id);
-  await input({ key: 'ArrowUp' });
-  await input({ key: 'Enter' });
-  await input({ key: 'Interrupt' });
+  await input({ data: '\x1b[A' });
+  await input({ data: '\r' });
+  await input({ data: '\x03' });
+  assert.equal((await input({ cols: 120, rows: 30 })).status, 'settled');
+  assert.deepEqual(f.sizes, [[120, 30]]);
   assert.equal(f.decisions[p.callId], oldDecision); // Keystrokes have no durable card event.
   assert.deepEqual(f.inputs, ['中文 y', '\x1b[A', '\r', '\x03']);
   f.stdout.write(Buffer.from('Prompt 10%\r\x1b[2KPrompt 90%\r\n\x1b[32mDone\x1b[0m\r\n'));
@@ -618,8 +621,12 @@ test('interactive run confines the exact command, accepts only this attempt’s 
   assert.equal(f.decisions[p.callId].phase, 'failed');
   assert.equal(f.decisions[p.callId].data.exitCode, 7);
   assert.equal(f.decisions[p.callId].data.stdout, 'Prompt 90%\nDone');
+  const { terminalFrame } = f.decisions[p.callId].data;
+  assert.deepEqual([terminalFrame.cols, terminalFrame.rows], [120, 30]);
+  assert.match(terminalFrame.screen, /Prompt 90%/u);
+  assert.match(terminalFrame.screen, /\x1b\[[0-9;]*32mDone/u);
   assert.equal(f.closes(), 1);
-  assert.equal((await input({ text: 'late' })).reason, 'terminal-input-unavailable');
+  assert.equal((await input({ data: 'late' })).reason, 'terminal-input-unavailable');
   assert.equal(f.inputs.length, 4);
 });
 
@@ -647,7 +654,7 @@ test('Stop terminates a card PTY and revokes write access until a fresh run', as
   await f.ready;
   const stop = await f.click(f.proposal, 'stop', { attempt: 1 });
   assert.equal(stop.decision.phase, 'stopping');
-  const late = await f.click(f.proposal, 'terminal-input', { attempt: 1, id: randomUUID(), text: 'late' });
+  const late = await f.click(f.proposal, 'terminal-input', { attempt: 1, id: randomUUID(), data: 'late' });
   assert.equal(late.reason, 'terminal-input-unavailable');
   await f.runner.waitForRuns();
   assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
