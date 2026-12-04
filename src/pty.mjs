@@ -1,8 +1,5 @@
 const BASH = '/bin/bash';
 const BASH_OPTIONS = ['--noprofile', '--norc', '-p'];
-// Run the reviewed bytes once as a foreground child. A script's exit, exec, or set -e cannot exit the parent Bash.
-const FIRST_COMMAND = 'unset PROMPT_COMMAND; /bin/bash --noprofile --norc -p -c "$1"; '
-  + '__dsh_status=$?; set --; if (( __dsh_status != 0 )); then printf "\\n[exit %d]\\n" "$__dsh_status"; fi; unset __dsh_status';
 const COLS = 100, ROWS = 18, SCROLLBACK = 120;
 const OUTPUT_CHARS = 8192;
 const SAMPLE_MS = 400;
@@ -52,10 +49,8 @@ export async function runReviewedTerminal({ sandbox, subprocess }, draft, policy
   if (!subprocess?.spawnTerminal || !subprocess?.terminalEnvironment) return { phase: 'terminal-unavailable' };
   const { platform } = await subprocess.terminalEnvironment(signal);
   if (platform !== 'posix') return { phase: 'terminal-unavailable' };
-  const interactive = draft.interactive === true;
-  const argv = [BASH, ...BASH_OPTIONS, ...(interactive ? ['-i', '-s', '--'] : ['-c']), draft.command];
+  const argv = [BASH, ...BASH_OPTIONS, '-c', draft.command];
   const env = { BASH_ENV: '/dev/null', ENV: '/dev/null', HISTFILE: '/dev/null', INPUTRC: '/dev/null' };
-  if (interactive) Object.assign(env, { PROMPT_COMMAND: FIRST_COMMAND, PS1: '\\w\\$ ', PS2: '> ', BASH_SILENCE_DEPRECATION_WARNING: '1' });
   let launchArgv = argv;
   if (policy.mode === 'workspace-write') {
     const confined = await sandbox?.confine?.(argv, policy, signal);

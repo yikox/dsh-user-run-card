@@ -12,12 +12,15 @@ import { apply } from '../src/host.mjs';
 
 const success = { exitCode: 0 };
 const tick = () => new Promise(setImmediate);
+const resultOf = message => JSON.parse(message.content[0].text.split('\n\n').at(-1));
 
 async function fixture(t, run = (_spec, output) => { output.write('hello\r\n'); return success; }) {
   const temp = await mkdtemp(join(tmpdir(), 'dsh-user-run-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const root = await realpath(temp);
-  const agent = { id: 'parent', ctx: {}, status: 'idle', session: { id: 'session' } };
+  const followups = [];
+  const agent = { id: 'parent', ctx: {}, status: 'idle', session: { id: 'session' },
+    followup: message => { followups.push(message); } };
   const decisions = Object.create(null), proposals = Object.create(null), specs = [], order = [], confinements = [];
   const ready = new Map();
   const readyFor = attempt => {
@@ -54,10 +57,12 @@ async function fixture(t, run = (_spec, output) => { output.write('hello\r\n'); 
     logger: { warn() {} },
   };
   const runner = createRunCard(ctx, { safeParse: value => ({ success: isDraft(value), data: value }) });
-  const proposal = { action: ACTION, callId: 'card-1', details: { workdir: root, command: 'printf hello\n' } };
-  const click = (p = proposal, verb = 'run', payload) => runner.kind.act(agent, p, verb, payload);
+  const proposal = { action: ACTION, callId: 'card-1', title: 'Review command', details: { workdir: root, command: 'printf hello\n' } };
+  // The run button always acknowledges the notice; other actions do not.
+  const click = (p = proposal, verb = 'run', payload) => runner.kind.act(agent, p, verb,
+    verb === 'run' ? { sendResult: true, ...payload } : payload);
   proposals[proposal.callId] = proposal;
-  return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click, sandbox, subprocess, confinements,
+  return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click, sandbox, subprocess, confinements, followups,
     whenReady: (attempt = 1) => readyFor(attempt).promise, setPreset: value => { preset = value; } };
 }
 
@@ -169,17 +174,21 @@ test('query access is limited to the live editor root, regular UTF-8 files and t
   assert.equal((await f.query('pwd')).status, 'refused');
 });
 
-test('proposal only, synthetic verb, and injected action payload do not start a process', async t => {
+test('a proposal, an unacknowledged click, and an invalid payload cannot start a process', async t => {
   const f = await fixture(t);
   assert.ok(isDraft(f.proposal.details));
   assert.deepEqual(f.runner.kind.verbs.run, { global: true, writes: true });
   assert.deepEqual(await f.click(f.proposal, 'prepare'), { status: 'refused', reason: 'invalid-run' });
   assert.equal((await f.click(f.proposal, 'run', { command: 'pwd' })).status, 'refused');
+  for (const absentOrDisabled of [undefined, {}, { sendResult: false }]) {
+    assert.equal((await f.runner.kind.act(f.agent, f.proposal, 'run', absentOrDisabled)).reason, 'invalid-run');
+  }
+  assert.deepEqual(f.followups, []);
   assert.deepEqual(f.specs, []);
   assert.deepEqual(Object.keys(f.decisions), []);
 });
 
-test('an ordinary card launches only the reviewed command in a narrower sandbox without a deadline', async t => {
+test('a card launches only the reviewed command and sends its successful result by default', async t => {
   const f = await fixture(t);
   assert.equal((await f.click()).status, 'accepted');
   await f.runner.waitForRuns();
@@ -192,8 +201,10 @@ test('an ordinary card launches only the reviewed command in a narrower sandbox 
   assert.deepEqual(f.confinements[0].policy, { mode: 'workspace-write', workspaceRoot: f.root, additionalWritableRoots: [] });
   const { terminalFrame, ...receipt } = f.decisions['card-1'].data;
   assert.match(terminalFrame.screen, /hello/u);
-  assert.deepEqual(receipt, { attempt: 1, executor: 'bash-sandbox', terminalMode: 'command', exitCode: 0, signal: null,
+  assert.deepEqual(receipt, { attempt: 1, executor: 'bash-sandbox', exitCode: 0, signal: null,
     stdout: 'hello', stderr: '', truncated: false });
+  assert.deepEqual(f.followups.map(resultOf), [{ callId: f.proposal.callId, title: f.proposal.title,
+    attempt: 1, executor: 'bash-sandbox', phase: 'succeeded', exitCode: 0, signal: null, truncated: false, terminal: 'hello' }]);
 });
 
 test('concurrent clicks, repetition after success and restart never launch the card twice', async t => {
@@ -206,8 +217,9 @@ test('concurrent clicks, repetition after success and restart never launch the c
   const restarted = createRunCard(f.ctx, f.runner.kind.details);
   restarted.recover(f.agent);
   assert.equal(f.decisions['card-1'].phase, 'interrupted');
-  assert.equal((await restarted.kind.act(f.agent, f.proposal, 'run')).status, 'settled');
+  assert.equal((await restarted.kind.act(f.agent, f.proposal, 'run', { sendResult: true })).status, 'settled');
   assert.equal(f.specs.length, 1);
+  assert.equal(f.followups.length, 1);
 });
 
 test('file cards compare the exact UTF-8 script and do not execute a changed or linked script', async t => {
@@ -254,7 +266,7 @@ test('rejects a non-confining executor, invisible controls and sandbox widening'
   assert.equal(f.specs.length, 0);
 });
 
-test('a non-zero ordinary exit retains a bounded terminal frame without retry', async t => {
+test('a non-zero exit sends only bounded terminal text and never retries', async t => {
   const f = await fixture(t, (_spec, output) => {
     output.write('🧪' + '字'.repeat(8191) + '\r\nerror\r\n');
     return { exitCode: 7 };
@@ -269,6 +281,8 @@ test('a non-zero ordinary exit retains a bounded terminal frame without retry', 
   assert.doesNotMatch(data.stdout, /^[\udc00-\udfff]/u);
   assert.equal(data.truncated, true);
   assert.ok(Buffer.byteLength(data.terminalFrame.screen) <= 32768);
+  assert.deepEqual(f.followups.map(resultOf), [{ callId: f.proposal.callId, title: f.proposal.title,
+    attempt: 1, executor: 'bash-sandbox', phase: 'failed', exitCode: 7, signal: null, truncated: true, terminal: data.stdout }]);
   assert.equal((await f.click()).status, 'settled');
   assert.equal(f.specs.length, 1);
 });
@@ -294,7 +308,7 @@ test('a busy, dead, or child agent cannot start a card', async t => {
   f.agent.status = 'idle';
   const child = { ...f.agent, session: { id: 'child-session', header: { origin: 'subagent' } } };
   f.ctx.agents.get = () => child;
-  assert.equal((await f.runner.kind.act(child, f.proposal, 'run')).reason, 'not-live-root');
+  assert.equal((await f.runner.kind.act(child, f.proposal, 'run', { sendResult: true })).reason, 'not-live-root');
   assert.equal((await f.click()).reason, 'not-live-root');
   assert.equal(f.specs.length, 0);
 });
@@ -352,9 +366,9 @@ test('deletion records a terminal tombstone without rerunning or affecting other
   assert.deepEqual(f.order, ['running', 'spawn', 'running', 'succeeded', 'removed']);
 });
 
-test('normal and interactive cards use the same bounded terminal snapshots', async t => {
+test('cards retain bounded terminal snapshots without forwarding raw control sequences', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
-  const f = await ptyFixture(t, false);
+  const f = await ptyFixture(t);
   await f.click();
   await f.ready;
   const { callId } = f.proposal;
@@ -370,7 +384,7 @@ test('normal and interactive cards use the same bounded terminal snapshots', asy
   assert.equal(preview.stdout, 'warning\nwarning\nprogress 90%\ncomplete');
   assert.match(preview.terminalFrame.screen, /\x1b\[[0-9;]*32mcomplete/u);
   assert.doesNotMatch(preview.terminalFrame.screen, /\x1b\]52/u);
-  assert.deepEqual(f.runner.kind.statusFields, ['attempt', 'executor', 'terminalMode', 'exitCode', 'signal', 'truncated']);
+  assert.deepEqual(f.runner.kind.statusFields, ['attempt', 'executor', 'exitCode', 'signal', 'truncated']);
   f.exit(0);
   await f.runner.waitForRuns();
   assert.deepEqual(f.decisions[callId].data.terminalFrame, preview.terminalFrame);
@@ -425,6 +439,7 @@ test('only a fresh click on the observed completed attempt can rerun; old Run an
   assert.equal((await f.click(p, 'run', { attempt: 1 })).decision.data.attempt, 2);
   assert.equal((await f.click(p, 'run', { attempt: 2, command: 'pwd' })).reason, 'invalid-run');
   assert.equal(f.specs.length, 2);
+  assert.deepEqual(f.followups.map(message => resultOf(message).attempt), [1, 2]);
 });
 
 test('rerun rechecks a reviewed file and will not start if its content changed', async t => {
@@ -442,7 +457,7 @@ test('rerun rechecks a reviewed file and will not start if its content changed',
   assert.equal(f.specs.length, 1);
 });
 
-test('a shell can stay open beyond two minutes and only its current attempt can stop it', async t => {
+test('a command can run past two minutes and only its current attempt can stop it', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const f = await ptyFixture(t);
   const p = f.proposal;
@@ -479,7 +494,7 @@ test('stopping during asynchronous sandbox preparation aborts without launching 
   assert.equal(f.specs.length, 0);
 });
 
-async function ptyFixture(t, interactive = true) {
+async function ptyFixture(t) {
   const f = await fixture(t);
   const stdout = new PassThrough();
   const done = Promise.withResolvers();
@@ -487,7 +502,6 @@ async function ptyFixture(t, interactive = true) {
   let closes = 0, parsed;
   const finish = (exitCode, signal = null) => { stdout.end(); done.resolve({ exitCode, signal }); };
   f.proposal.details.command = 'read -r answer; printf "%s\n" "$answer"';
-  if (interactive) f.proposal.details.interactive = true;
   const output = {
     async *[Symbol.asyncIterator]() {
       for await (const chunk of stdout) {
@@ -510,11 +524,10 @@ async function ptyFixture(t, interactive = true) {
 }
 
 test('a one-shot PTY accepts only this attempt’s input and drains the PTY after exit', async t => {
-  const f = await ptyFixture(t, false);
+  const f = await ptyFixture(t);
   const p = f.proposal;
+  p.details.command += '; exit 7';
   const input = payload => f.click(p, 'terminal-input', { attempt: 1, id: randomUUID(), ...payload });
-  assert.equal(isDraft({ ...p.details, interactive: false }), false);
-  assert.equal(isDraft({ ...p.details, interactive: 'true' }), false);
   assert.equal(f.launch.length, 0);
   assert.equal((await input({ data: 'y' })).reason, 'stale-attempt');
   assert.equal((await f.click(p, 'run', { interactive: true })).reason, 'invalid-run');
@@ -526,6 +539,14 @@ test('a one-shot PTY accepts only this attempt’s input and drains the PTY afte
   assert.equal(f.launch[0].cwd, f.root);
   assert.equal(f.launch[0].env.BASH_ENV, '/dev/null');
   assert.equal(f.launch[0].env.PROMPT_COMMAND, undefined);
+  // Check the actual Bash entry point: it can read stdin, but cannot evaluate a later line as another command.
+  const [bash, ...args] = f.confine[0].argv;
+  const probe = spawnSync(bash, args, { cwd: f.root, encoding: 'utf8', timeout: 3000,
+    env: { ...f.launch[0].env, HOME: f.root, TERM: 'dumb' }, input: '中文 y\nprintf second-command\n' });
+  assert.ifError(probe.error);
+  assert.equal(probe.status, 7, probe.stderr);
+  assert.equal(probe.stdout, '中文 y\n');
+  assert.equal(probe.stderr, '');
   assert.match(f.runner.guard({ name: 'terminal_send', agent: f.agent }), /cannot/u);
   assert.equal((await input({ attempt: 2, data: 'y' })).reason, 'stale-attempt');
   assert.equal((await input({ cols: 500, rows: 15 })).reason, 'invalid-run');
@@ -545,6 +566,7 @@ test('a one-shot PTY accepts only this attempt’s input and drains the PTY afte
   assert.deepEqual(f.sizes, [[120, 30]]);
   assert.equal(f.decisions[p.callId], oldDecision); // Keystrokes have no durable card event.
   assert.deepEqual(f.inputs, ['中文 y', '\x1b[A', '\r', '\x03']);
+  assert.deepEqual(f.followups, []);
   f.stdout.write(Buffer.from('Prompt 10%\r\x1b[2KPrompt 90%\r\n\x1b[32mDone\x1b[0m\r\n'));
   f.exit(7);
   await f.runner.waitForRuns();
@@ -558,61 +580,61 @@ test('a one-shot PTY accepts only this attempt’s input and drains the PTY afte
   assert.equal(f.closes(), 1);
   assert.equal((await input({ data: 'late' })).reason, 'terminal-input-unavailable');
   assert.equal(f.inputs.length, 4);
+  assert.equal(f.followups.length, 1);
+  const result = resultOf(f.followups[0]);
+  assert.equal(result.exitCode, 7);
+  assert.equal(result.terminal, 'Prompt 90%\nDone');
+  assert.equal(result.terminalFrame, undefined);
 });
 
-test('an interactive card runs the first command once and accepts more input until Bash exits', async t => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
-  const f = await ptyFixture(t);
+test('a retired interactive proposal cannot run, but its history can still be removed from the list', async t => {
+  const f = await fixture(t);
   const p = f.proposal;
-  p.details.command = "printf '%s\\n' 'first $literal; command'; exit 7";
-  const followups = [];
-  f.agent.followup = message => followups.push(message);
-  assert.equal((await f.click(p, 'run', { sendResult: true })).status, 'accepted');
-  await f.ready;
-  const [spec] = f.launch;
-  const { argv, policy } = f.confine[0];
-  assert.deepEqual(argv, ['/bin/bash', '--noprofile', '--norc', '-p', '-i', '-s', '--', p.details.command]);
-  assert.deepEqual(spec.argv.slice(1), argv);
-  assert.equal(policy.mode, 'workspace-write');
-  assert.deepEqual(policy.additionalWritableRoots, []);
-  assert.deepEqual(f.inputs, []); // The reviewed command is not injected through the terminal input channel.
-
-  // Check the exact startup argv and environment against Bash itself (PTY lifecycle remains mocked).
-  const probe = spawnSync(argv[0], argv.slice(1), { cwd: f.root, encoding: 'utf8', timeout: 3000,
-    env: { ...spec.env, HOME: f.root, TERM: 'dumb', PS1: 'CARD-PROMPT> ' },
-    input: 'export CARD_TEST=ready\nprintf "%s\\n" "$CARD_TEST"\nexit 3\n' });
-  assert.ifError(probe.error);
-  assert.equal(probe.status, 3, probe.stderr);
-  assert.equal(probe.stdout, 'first $literal; command\n\n[exit 7]\nready\n');
-  assert.match(probe.stderr, /CARD-PROMPT>/u);
-
-  await f.feed('first result\r\n[exit 7]\r\nworkspace$ ');
-  t.mock.timers.tick(400);
-  assert.equal(f.decisions[p.callId].phase, 'running');
-  assert.equal(f.decisions[p.callId].data.terminalMode, 'shell');
-  assert.equal(f.decisions[p.callId].data.exitCode, undefined);
-  assert.deepEqual(followups, []);
-  assert.equal((await f.click(p, 'terminal-input', { attempt: 1, id: randomUUID(), data: 'exit 3\r' })).status, 'settled');
-  assert.deepEqual(f.inputs, ['exit 3\r']);
-  assert.equal(f.launch.length, 1);
-  f.exit(3);
-  await f.runner.waitForRuns();
-  assert.equal(f.decisions[p.callId].phase, 'failed');
-  assert.equal(f.decisions[p.callId].data.exitCode, 3);
-  assert.equal(followups.length, 1);
-  const receipt = JSON.parse(followups[0].content[0].text.split('\n\n').at(-1));
-  assert.equal(receipt.terminalMode, 'shell');
-  assert.match(receipt.terminal, /first result/u);
-  assert.equal(receipt.terminalFrame, undefined);
+  p.details.interactive = true;
+  assert.equal(isDraft(p.details), false);
+  assert.equal((await f.click()).reason, 'invalid-run');
+  f.decisions[p.callId] = { callId: p.callId, action: ACTION, phase: 'succeeded',
+    data: { attempt: 1, terminalMode: 'shell', exitCode: 0, stdout: 'previous output' } };
+  assert.equal((await f.click(p, 'run', { attempt: 1 })).reason, 'invalid-run');
+  assert.equal(f.decisions[p.callId].data.stdout, 'previous output');
+  assert.equal((await f.click(p, 'remove', { attempt: 1 })).decision.phase, 'removed');
+  assert.deepEqual(f.specs, []);
+  assert.deepEqual(f.followups, []);
 });
 
-test('changing session permissions closes a quiet shell without sending output', async t => {
+test('a result is not sent automatically after the original session is archived', async t => {
+  const f = await ptyFixture(t);
+  assert.equal((await f.click()).status, 'accepted');
+  await f.ready;
+  f.ctx.get = name => name === 'workspaceRegistry' ? { archivedSessionIds: [f.agent.session.id] } : undefined;
+  await f.feed('finished output');
+  f.exit(0);
+  await f.runner.waitForRuns();
+  assert.equal(f.decisions[f.proposal.callId].phase, 'succeeded');
+  assert.equal(f.decisions[f.proposal.callId].data.stdout, 'finished output');
+  assert.deepEqual(f.followups, []);
+});
+
+test('uncertain result delivery is recorded without retrying or discarding the terminal output', async t => {
+  const f = await fixture(t);
+  f.agent.followup = message => {
+    f.followups.push(message);
+    throw new Error('Result delivery could not be confirmed');
+  };
+  assert.equal((await f.click()).status, 'accepted');
+  await f.runner.waitForRuns();
+  const { phase, data } = f.decisions[f.proposal.callId];
+  assert.equal(phase, 'succeeded');
+  assert.equal(data.autoSendUnconfirmed, true);
+  assert.equal(data.stdout, 'hello');
+  assert.equal(f.followups.length, 1);
+});
+
+test('changing session permissions ends a quiet command without sending output', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const f = await ptyFixture(t);
   f.policy.mode = 'danger-full-access';
-  const followups = [];
-  f.agent.followup = message => followups.push(message);
-  assert.equal((await f.click(f.proposal, 'run', { executor: 'bash', sendResult: true })).status, 'accepted');
+  assert.equal((await f.click(f.proposal, 'run', { executor: 'bash' })).status, 'accepted');
   await f.ready;
   assert.equal(f.confine.length, 0);
   f.policy.mode = 'workspace-write';
@@ -620,11 +642,11 @@ test('changing session permissions closes a quiet shell without sending output',
   await f.runner.waitForRuns();
   assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
   assert.equal(f.closes(), 1);
-  assert.deepEqual(followups, []);
+  assert.deepEqual(f.followups, []);
   assert.equal((await f.click(f.proposal, 'terminal-input', { attempt: 1, id: randomUUID(), data: 'late' })).reason, 'terminal-input-unavailable');
 });
 
-test('interactive commands never fall back to an ordinary shell or a weaker sandbox', async t => {
+test('an unavailable or invalid sandbox neither runs nor sends a result', async t => {
   const f = await ptyFixture(t);
   f.sandbox.confine = async argv => ({ argv: ['/sandbox-runner', ...argv], enforcement: 'partial' });
   await f.click();
@@ -639,9 +661,10 @@ test('interactive commands never fall back to an ordinary shell or a weaker sand
   await f.runner.waitForRuns();
   assert.equal(f.decisions[f.proposal.callId].phase, 'workspace-changed');
   assert.deepEqual(f.launch, []);
+  assert.deepEqual(f.followups, []);
 });
 
-test('Stop terminates a card PTY and revokes write access until a fresh run', async t => {
+test('Stop terminates the PTY and revokes write access without sending a result', async t => {
   const f = await ptyFixture(t);
   await f.click();
   await f.ready;
@@ -653,4 +676,5 @@ test('Stop terminates a card PTY and revokes write access until a fresh run', as
   assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
   assert.equal(f.closes(), 1);
   assert.deepEqual(f.inputs, []);
+  assert.deepEqual(f.followups, []);
 });

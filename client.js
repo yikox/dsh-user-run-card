@@ -11,17 +11,14 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     'not-finished': '运行尚未结束。', stopError: '未能确认停止，请查看运行状态。',
     unknownHelp: '未确认启动。刷新查看原卡，勿重复提交。', errorCode: '错误码',
     requestUnavailable: '运行请求暂不可用，未启动。', 'read-only': '当前会话为只读，未启动。',
-    exitCode: '退出码', shellExitCode: 'Shell 退出码', signal: '信号', stdout: '标准输出', stderr: '错误输出', truncated: '仅保留末尾输出。',
+    exitCode: '退出码', signal: '信号', stdout: '标准输出', stderr: '错误输出', truncated: '仅保留末尾输出。',
     output: '输出', waitingOutput: '等待输出…', emptyOutput: '无输出',
-    syncResult: '同步结果给 AI', sendResult: '本次运行结束后自动发送结果给 AI', sendResultHint: '只在确认本次输出可发送时勾选。',
-    syncShellResult: '退出 Bash 时同步给 AI',
-    sendShellResultHint: 'Bash 正常退出（例如输入 exit）时，发送卡片保留的终端输出（含输入回显）；点停止不发送。',
+    sendResultNotice: '命令退出后，保留的终端输出（可能含输入回显）将发送给 AI。',
+    'legacy-run': '这张旧卡仅供审阅。要运行，请让 AI 重新出卡。',
     autoSendUnconfirmed: '未能确认自动发送，请先查看会话，再按需手动发送。',
     cardRunning: '运行卡执行中', cardFinished: '运行卡已结束',
     insertStdout: '将标准输出填入输入框', insertStderr: '将错误输出填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
-    interactive: '交互', terminal: '终端', insertTerminal: '将终端输出填入输入框', terminalInput: '终端键盘输入',
-    interactiveShellHint: '运行会用所选执行器启动 Bash。首条命令结束后仍可继续输入。请勿输入密码或密钥。',
-    interactiveShellActive: '在 Bash 提示符下输入 exit 可退出。请勿输入密码或密钥。',
+    terminal: '终端', insertTerminal: '将终端输出填入输入框', terminalInput: '终端键盘输入',
     terminalInputPaused: '终端输入暂不可用',
     'terminal-unavailable': '终端不可用，未改用其他方式运行。',
     'terminal-input-unavailable': '输入未送出。请查看当前运行状态。', 'terminal-input-unconfirmed': '未确认输入，请先查看终端；未自动重发。',
@@ -50,17 +47,14 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     'not-finished': 'The run has not ended.', stopError: 'Stop could not be confirmed. Check the run status.',
     unknownHelp: 'Start unconfirmed. Refresh this card; do not resubmit.', errorCode: 'Error code',
     requestUnavailable: 'The request is unavailable. Nothing started.', 'read-only': 'The session is read-only. Nothing started.',
-    exitCode: 'Exit code', shellExitCode: 'Shell exit code', signal: 'Signal', stdout: 'Standard output', stderr: 'Standard error', truncated: 'Only the tail of the output is shown.',
+    exitCode: 'Exit code', signal: 'Signal', stdout: 'Standard output', stderr: 'Standard error', truncated: 'Only the tail of the output is shown.',
     output: 'Output', waitingOutput: 'Waiting for output…', emptyOutput: 'No output',
-    syncResult: 'Send result to AI', sendResult: 'Automatically send this run’s result to AI', sendResultHint: 'Only check this if the output is safe to share.',
-    syncShellResult: 'Send result to AI on Bash exit',
-    sendShellResultHint: 'Send the retained terminal output, including echoed input, when Bash exits normally (for example, via exit). Clicking Stop does not send it.',
+    sendResultNotice: 'When the command exits, the retained terminal output (which may include echoed input) will be sent to AI.',
+    'legacy-run': 'This old card is for review only. Ask AI for a new card to run the command.',
     autoSendUnconfirmed: 'Automatic delivery could not be confirmed. Check the conversation before sending manually.',
     cardRunning: 'Run card in progress', cardFinished: 'Run card finished',
     insertStdout: 'Add standard output to the prompt', insertStderr: 'Add standard error to the prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
-    interactive: 'Interactive', terminal: 'Terminal', insertTerminal: 'Add terminal output to the prompt', terminalInput: 'Terminal keyboard input',
-    interactiveShellHint: 'Run opens Bash with the selected executor. You can keep typing after the first command ends. Do not enter passwords or secrets.',
-    interactiveShellActive: 'At the Bash prompt, type exit to close the shell. Do not enter passwords or secrets.',
+    terminal: 'Terminal', insertTerminal: 'Add terminal output to the prompt', terminalInput: 'Terminal keyboard input',
     terminalInputPaused: 'Terminal input unavailable',
     'terminal-unavailable': 'The terminal is unavailable. No fallback was used.',
     'terminal-input-unavailable': 'Input was not sent. Check the current run.', 'terminal-input-unconfirmed': 'Input unconfirmed. Check the terminal; nothing was resent.',
@@ -127,7 +121,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
 .dsh-run-options label { display:inline-flex; align-items:center; gap:6px; }
 .dsh-run-options select { font:inherit; color:inherit; background:var(--dsw-specific-menu); border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-sm); }
 .dsh-run-executor-hint { flex-basis:100%; color:var(--dsw-alias-label-secondary); }
-.dsh-run-send-result input { margin:0; flex:none; }
+.dsh-run-notice { color:var(--dsw-alias-label-secondary); }
 .dsh-run-foot { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 10px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-other { border-top:1px solid var(--dsw-alias-border-l1); max-height:min(44vh,380px); overflow:auto; }
 .dsh-run-other > summary { padding:4px 12px; font-size:12px; color:var(--dsw-alias-label-tertiary); cursor:pointer; }
@@ -210,7 +204,6 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     const { callId, action } = proposal;
     const [submission, setSubmission] = useState(null);
     const [other, setOther] = useState(null);
-    const [sendResultAttempt, setSendResultAttempt] = useState(null);
     const [executorChoice, setExecutorChoice] = useState(null);
     // Refs close the double-click window before React renders. The next attempt has a new key.
     const submitGate = useRef(null);
@@ -228,18 +221,18 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     const final = rerunnable || INVALIDATED_PHASES.has(phase);
     const canUseCard = !spinning && !unconfirmed && waiting?.state !== 'requesting';
     const removing = other?.attempt === attempt && other.status === 'removing';
-    const showRun = executionAvailable && !spinning && !unconfirmed && (pending || rerunnable);
+    const legacy = proposal.details.interactive === true;
+    const showRun = executionAvailable && !legacy && !spinning && !unconfirmed && (pending || rerunnable);
     const canConfigure = showRun && canUseCard && !removing;
     const canRun = canConfigure && !agentBusy;
     const suggested = isExecutor(proposal.details.executor) ? proposal.details.executor : SANDBOX_EXECUTOR;
     const executor = executorChoice?.attempt === attempt ? executorChoice.value : suggested;
-    const sendResult = sendResultAttempt === attempt;
     const canDismiss = canUseCard && pending;
     const canRemove = canUseCard && final;
     const canStop = phase === 'running';
     const auxiliary = other?.attempt === attempt && (other.verb === 'stop' ? canStop : canRemove) ? other.status : null;
     const visiblePhase = phase === 'stopping' ? 'stopping' : running ? 'running' : submitting ? 'submitting'
-      : unconfirmed ? 'unconfirmed' : phase ?? (executionAvailable ? 'pending' : 'previewOnly');
+      : unconfirmed ? 'unconfirmed' : phase ?? (executionAvailable && !legacy ? 'pending' : 'previewOnly');
     const status = auxiliary ?? (unconfirmed ? 'unknown' : waiting?.notice ?? visiblePhase);
     const data = spinning && !isActive(phase) ? {} : current?.data ?? {};
     const actualExecutor = spinning && !isActive(phase) ? waiting?.executor : data.executor;
@@ -252,10 +245,10 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
       submitGate.current = marker;
       let payload;
       if (verb === 'run') {
-        if (!pending) payload = { attempt };
-        if (executorChoice?.attempt === attempt || suggested !== SANDBOX_EXECUTOR) payload = { ...payload, executor };
-        if (sendResult) payload = { ...payload, sendResult: true };
-        setSendResultAttempt(null);
+        // Confirm the fixed delivery notice; older clients may omit this field.
+        payload = { sendResult: true };
+        if (!pending) payload.attempt = attempt;
+        if (executorChoice?.attempt === attempt || suggested !== SANDBOX_EXECUTOR) payload.executor = executor;
       }
       setSubmission({ ...marker, state: 'requesting' });
       const markUnconfirmed = code => {
@@ -307,10 +300,6 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
       }
     }
 
-    function changeSendResult(event) {
-      if (canConfigure && event.nativeEvent?.isTrusted) setSendResultAttempt(event.currentTarget.checked ? attempt : null);
-    }
-
     function changeExecutor(event) {
       if (!canConfigure || !event.nativeEvent?.isTrusted) return;
       const value = event.currentTarget.value;
@@ -318,47 +307,43 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     }
 
     return { phase, pending, visiblePhase, status, spinning, unconfirmed, executionAvailable, canDismiss, canRun,
-      showRun, canConfigure, executor, actualExecutor, changeExecutor, sendResult, changeSendResult,
+      showRun, canConfigure, executor, actualExecutor, changeExecutor, legacy,
       canRemove, canStop, auxiliary, attempt, final,
       errorCode: waiting?.errorCode, data, submit, control };
   }
 
-  function RowAction({ run, agentBusy, t }) {
-    const icon = (label, hint, disabled, onClick, image) => h('button', {
-      key: label, type: 'button', className: 'dsh-run-icon', disabled, 'aria-label': t(label), title: t(hint), onClick,
+  function RowAction({ run, agentBusy, noticeId, t }) {
+    const icon = (label, hint, disabled, onClick, image, describedBy) => h('button', {
+      key: label, type: 'button', className: 'dsh-run-icon', disabled, 'aria-label': t(label),
+      'aria-describedby': describedBy, title: t(hint), onClick,
     }, image);
     if (run.spinning) return [spinner(), run.canStop
       ? icon('stop', 'stop', run.auxiliary === 'stopping', event => void run.control('stop', event), stopIcon()) : null];
     const runLabel = run.pending ? 'run' : 'rerun';
     return [run.showRun ? icon(runLabel, agentBusy ? 'busy' : runLabel, !run.canRun,
-      event => void run.submit('run', event), run.pending ? playIcon() : rerunIcon()) : null,
+      event => void run.submit('run', event), run.pending ? playIcon() : rerunIcon(), noticeId) : null,
     run.canRemove ? icon('remove', 'removeHint', run.auxiliary === 'removing',
       event => void run.control('remove', event), removeIcon()) : null];
   }
 
-  function RunOptions({ run, interactive, t }) {
-    const sendHint = t(interactive ? 'sendShellResultHint' : 'sendResultHint');
+  function RunOptions({ run, noticeId, t }) {
     return h('div', { className: 'dsh-run-options' },
       run.showRun ? h('label', null, t('executor'), h('select', { value: run.executor, disabled: !run.canConfigure, onChange: run.changeExecutor },
         h('option', { value: SANDBOX_EXECUTOR }, t(SANDBOX_EXECUTOR)), h('option', { value: 'bash' }, t('bash'))))
         : h('span', null, t('executor'), ': ', t(run.actualExecutor ?? (run.final ? SANDBOX_EXECUTOR : run.executor))),
-      run.showRun ? h('label', { className: 'dsh-run-send-result', title: sendHint },
-        h('input', { type: 'checkbox', 'aria-label': t(interactive ? 'syncShellResult' : 'sendResult'),
-          'aria-description': interactive ? sendHint : undefined, checked: run.sendResult, disabled: !run.canConfigure, onChange: run.changeSendResult }),
-        t(interactive ? 'syncShellResult' : 'syncResult')) : null,
-      run.showRun && run.executor === 'bash' ? h('small', { className: 'dsh-run-executor-hint' }, t('bashHint')) : null,
-      interactive && run.showRun ? h('small', { className: 'dsh-run-executor-hint' }, t('interactiveShellHint')) : null,
-      interactive && run.canStop && run.auxiliary !== 'stopping' && run.data.terminalMode === 'shell'
-        ? h('small', { className: 'dsh-run-executor-hint' }, t('interactiveShellActive')) : null);
+      run.showRun ? h('span', { id: noticeId, className: 'dsh-run-notice' }, t('sendResultNotice')) : null,
+      run.legacy ? h('span', { className: 'dsh-run-notice' }, t('legacy-run')) : null,
+      run.showRun && run.executor === 'bash' ? h('small', { className: 'dsh-run-executor-hint' }, t('bashHint')) : null);
   }
 
   function RunDetails({ id, expanded, proposal, revisedFrom, run, viewAttempt, codeOpen, setCodeOpen,
     outputOpen, setOutputOpen, agentBusy, send, appendOutput, t }) {
-    const { workdir, command, scriptPath, interactive } = proposal.details;
+    const { workdir, command, scriptPath } = proposal.details;
     const { phase, pending, unconfirmed, canDismiss, data, errorCode } = run;
     const output = isActive(phase) ? data.liveOutput : data;
-    // Only previously saved ordinary runs used separate stdout and stderr.
-    const savedStdio = run.final && !run.spinning && interactive !== true && data.terminalMode === undefined && !data.terminalFrame;
+    // A missing frame alone does not identify a historical stdio record.
+    const savedStdio = run.final && !run.spinning && !data.terminalFrame
+      && (typeof data.stdout === 'string' || typeof data.stderr === 'string');
     return h('div', { id, className: 'dsh-run-content', hidden: !expanded }, expanded ? [
       h('div', { key: 'inputs', className: 'dsh-run-inputs' },
         h('span', null, t('workdir'), ': ', h('code', { dir: 'ltr' }, workdir)),
@@ -368,25 +353,25 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
         h('summary', null, t('command')), codeOpen ? h('pre', { dir: 'ltr', 'aria-label': t('command') }, command) : null),
       revisedFrom ? h('div', { key: 'revisedFrom' }, t('revisedFrom'), ': ', revisedFrom.title) : null,
       run.final && run.showRun ? h('div', { key: 'lastExecutor' }, t('lastExecutor'), ': ', t(run.actualExecutor ?? SANDBOX_EXECUTOR)) : null,
-      pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, t(run.executionAvailable ? 'scope' : 'wrong-preset'),
+      pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, run.legacy ? null : t(run.executionAvailable ? 'scope' : 'wrong-preset'),
         canDismiss ? h('button', { type: 'button', onClick: event => void run.submit('dismiss', event) }, t('cancel')) : null) : null,
       unconfirmed ? h('p', { key: 'unconfirmed' }, t('unknownHelp')) : null,
       unconfirmed && errorCode !== undefined ? h('p', { key: 'errorCode' }, t('errorCode'), ': ', h('code', null, errorCode)) : null,
       run.final && !run.spinning && typeof data.exitCode === 'number'
-        ? h('div', { key: 'exit' }, t(data.terminalMode === 'shell' ? 'shellExitCode' : 'exitCode'), ': ', String(data.exitCode)) : null,
+        ? h('div', { key: 'exit' }, t('exitCode'), ': ', String(data.exitCode)) : null,
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
       data.autoSendUnconfirmed === true ? h('p', { key: 'autoSendUnconfirmed', role: 'status' }, t('autoSendUnconfirmed')) : null,
       savedStdio ? h(SavedOutput, { key: 'output-' + viewAttempt, data, appendOutput, open: outputOpen, setOpen: setOutputOpen, t })
         : run.spinning || run.final ? h(CardTerminal, { key: 'terminal-' + viewAttempt, callId: proposal.callId, attempt: viewAttempt, command,
           frame: output?.terminalFrame, text: output?.stdout, truncated: output?.truncated === true, active: run.spinning,
-          enabled: run.executionAvailable && !agentBusy && run.canStop && data.terminalReady === true && run.auxiliary !== 'stopping',
+          enabled: run.executionAvailable && !run.legacy && !agentBusy && run.canStop && data.terminalReady === true && run.auxiliary !== 'stopping',
           send, appendOutput: run.final && !run.spinning ? appendOutput : undefined, t }) : null,
     ] : null);
   }
 
   function RunRow({ proposal, decision, revisedFrom, agentBusy, send, appendOutput, t, primary = false, executionAvailable = false }) {
-    const interactive = proposal.details.interactive === true;
     const controls = useId();
+    const noticeId = controls + '-send-result';
     const cardRef = useRef(null);
     const [panes, setPanes] = useState(null);
     const run = useRunActions({ proposal, decision, agentBusy, send, executionAvailable });
@@ -415,12 +400,11 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
           onClick: () => setPane('expanded', !expanded) },
           h('span', { className: 'dsh-run-title', title: proposal.title }, proposal.title),
           revisedFrom ? h('span', { className: 'dsh-run-tag' }, t('revision')) : null,
-          interactive ? h('span', { className: 'dsh-run-tag' }, t('interactive')) : null,
           run.attempt > 1 ? h('span', { className: 'dsh-run-tag', title: t('attempt') }, '#' + run.attempt) : null,
           h('span', { className: 'dsh-run-phase', role: 'status' }, t(run.status)),
           h('span', { className: 'dsh-run-chevron' }, chevronIcon(expanded))),
-        h(RowAction, { run, agentBusy, t })),
-      h(RunOptions, { run, interactive, t }),
+        h(RowAction, { run, agentBusy, noticeId, t })),
+      h(RunOptions, { run, noticeId, t }),
       h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, viewAttempt, codeOpen,
         setCodeOpen: value => setPane('code', value), outputOpen: choices?.output ?? true, setOutputOpen: value => setPane('output', value),
         agentBusy, send, appendOutput, t }));
