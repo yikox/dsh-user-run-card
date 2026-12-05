@@ -3,6 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { createClient } from '../client.js';
 import { ACTION } from '../src/runner.mjs';
+import { createCardTerminal } from '../web/terminal.mjs';
 
 async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } }), executionAvailable = true) {
   let hook = 0;
@@ -76,6 +77,25 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
 const by = (nodes, attr, value) => nodes.find(node => node.props[attr] === value);
 const terminal = nodes => nodes.find(node => node.type === 'card-terminal');
 const frame = screen => ({ cols: 100, rows: 18, screen });
+
+test('the reviewed command and finished output share one terminal surface', () => {
+  const CardTerminal = createCardTerminal({
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useLayoutEffect() {}, useRef: current => ({ current }), useState: value => [value],
+  }, { terminalCss: '' });
+  const command = 'printf hello';
+  for (const [snapshot, outputClass] of [[frame('hello'), 'dsh-terminal-screen'], [undefined, 'dsh-terminal-text']]) {
+    const card = CardTerminal({ command, frame: snapshot, text: 'hello', active: false, appendOutput() {}, t: key => key });
+    const surfaces = card.children.filter(node => node?.props?.className === 'dsh-terminal-surface');
+    assert.equal(surfaces.length, 1);
+    assert.equal(card.children.some(node => node?.type === 'pre'), false);
+    const [reviewed, output] = surfaces[0].children;
+    assert.deepEqual(surfaces[0].children.map(node => node.props.className), ['dsh-terminal-command', outputClass]);
+    assert.deepEqual(reviewed.children, ['$ ' + command]);
+    if (!snapshot) assert.deepEqual(output.children, ['hello']);
+    assert.ok(card.children.some(node => node?.type === 'button' && node.children[0] === 'insertTerminal'));
+  }
+});
 
 function assertRunOptions(nodes, verb) {
   const fields = nodes.filter(node => ['select', 'input', 'textarea'].includes(node.type));

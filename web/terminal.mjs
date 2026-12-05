@@ -6,20 +6,20 @@ const BLOCKED_BROWSER_EVENTS = ['dragover', 'drop'];
 const INPUT_UNAVAILABLE = 'terminal-input-unavailable';
 const INPUT_UNCONFIRMED = 'terminal-input-unconfirmed';
 const FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const BACKGROUND = '#101114', FOREGROUND = '#eaeaea';
 const STYLE = `
 .dsh-card-terminal { margin:4px 0 0; min-width:0; overflow:hidden; }
-.dsh-card-terminal .dsh-terminal-command,.dsh-terminal-screen,.dsh-card-terminal .dsh-terminal-text {
-  box-sizing:border-box; margin:0; border:0;
-  background:#101114; color:#eaeaea; font:13px/1.4 ${FONT};
-  overflow:auto; overscroll-behavior:contain;
+.dsh-terminal-surface {
+  background:${BACKGROUND}; color:${FOREGROUND}; font:13px/1.4 ${FONT};
+  border-radius:var(--dsw-radius-sm,4px); overflow:hidden; padding:6px 8px; color-scheme:dark;
 }
-.dsh-card-terminal .dsh-terminal-command,.dsh-card-terminal .dsh-terminal-text {
-  padding:6px 8px; white-space:pre-wrap; overflow-wrap:anywhere;
+.dsh-card-terminal .dsh-terminal-surface > pre {
+  margin:0; border:0; border-radius:0; padding:0; background:none; font:inherit; color:inherit;
+  white-space:pre-wrap; overflow-wrap:anywhere;
 }
-.dsh-card-terminal .dsh-terminal-command { max-height:6em; border-radius:var(--dsw-radius-sm,4px) var(--dsw-radius-sm,4px) 0 0; }
-.dsh-terminal-screen,.dsh-card-terminal .dsh-terminal-text {
-  height:clamp(120px,25vh,240px); border-radius:0 0 var(--dsw-radius-sm,4px) var(--dsw-radius-sm,4px);
-}
+.dsh-terminal-command,.dsh-terminal-screen,.dsh-terminal-text { box-sizing:border-box; overflow:auto; overscroll-behavior:contain; }
+.dsh-terminal-command { max-height:6em; }
+.dsh-terminal-screen,.dsh-terminal-text { height:clamp(120px,25vh,240px); }
 .dsh-terminal-screen > .xterm { width:max-content; min-width:100%; padding:0; }
 .dsh-card-terminal .dsh-terminal-notice { margin:4px 0; color:var(--dsw-alias-label-secondary); }
 .dsh-terminal-notice:empty { display:none; }
@@ -54,7 +54,7 @@ function splitInput(data, slots) {
 function openScreen(node, { Terminal, FitAddon }, callId, attempt, setNotice) {
   const xterm = new Terminal({
     disableStdin: true, scrollback: 120, fontFamily: FONT, fontSize: 13, minimumContrastRatio: 4.5,
-    theme: { background: '#101114', foreground: '#eaeaea' },
+    theme: { background: BACKGROUND, foreground: FOREGROUND },
     linkHandler: { activate: event => event.preventDefault() },
   });
   const fit = new FitAddon();
@@ -250,9 +250,10 @@ export function createCardTerminal(React, { Terminal, FitAddon, terminalCss }) {
 
     return h('section', { className: 'dsh-card-terminal', 'data-run-terminal': '', 'aria-label': t('terminal') },
       h('style', null, css),
-      h('pre', { className: 'dsh-terminal-command', dir: 'ltr', tabIndex: 0 }, '$ ' + command),
-      h('div', { ref: host, hidden: !hasFrame, className: 'dsh-terminal-screen', dir: 'ltr' }),
-      !hasFrame ? h('pre', { className: 'dsh-terminal-text', dir: 'ltr', tabIndex: 0 }, text || t(active ? 'waitingOutput' : 'emptyOutput')) : null,
+      h('div', { className: 'dsh-terminal-surface', dir: 'ltr' },
+        h('pre', { className: 'dsh-terminal-command', tabIndex: 0 }, '$ ' + command),
+        hasFrame ? h('div', { ref: host, className: 'dsh-terminal-screen' })
+          : h('pre', { className: 'dsh-terminal-text', tabIndex: 0 }, text || t(active ? 'waitingOutput' : 'emptyOutput'))),
       !active && text && typeof appendOutput === 'function'
         ? h('button', { type: 'button', className: 'dsh-terminal-insert', onClick: insert }, t('insertTerminal')) : null,
       truncated ? h('p', { className: 'dsh-terminal-notice' }, t('truncated')) : null,
