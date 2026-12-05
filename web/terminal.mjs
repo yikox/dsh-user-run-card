@@ -13,13 +13,13 @@ const STYLE = `
   background:${BACKGROUND}; color:${FOREGROUND}; font:13px/1.4 ${FONT};
   border-radius:var(--dsw-radius-sm,4px); overflow:hidden; padding:6px 8px; color-scheme:dark;
 }
-.dsh-card-terminal .dsh-terminal-surface > pre {
+.dsh-card-terminal .dsh-terminal-text {
   margin:0; border:0; border-radius:0; padding:0; background:none; font:inherit; color:inherit;
   white-space:pre-wrap; overflow-wrap:anywhere;
 }
-.dsh-terminal-command,.dsh-terminal-screen,.dsh-terminal-text { box-sizing:border-box; overflow:auto; overscroll-behavior:contain; }
-.dsh-terminal-command { max-height:6em; }
-.dsh-terminal-screen,.dsh-terminal-text { height:clamp(120px,25vh,240px); }
+.dsh-terminal-screen,.dsh-terminal-text {
+  box-sizing:border-box; height:clamp(120px,25vh,240px); overflow:auto; overscroll-behavior:contain;
+}
 .dsh-terminal-screen > .xterm { width:max-content; min-width:100%; padding:0; }
 .dsh-card-terminal .dsh-terminal-notice { margin:4px 0; color:var(--dsw-alias-label-secondary); }
 .dsh-terminal-notice:empty { display:none; }
@@ -218,7 +218,7 @@ export function createCardTerminal(React, { Terminal, FitAddon, terminalCss }) {
   const { createElement: h, useLayoutEffect, useRef, useState } = React;
   const css = terminalCss + '\n' + STYLE;
 
-  return function CardTerminal({ callId, attempt, command, frame, text, truncated, active, enabled, send, appendOutput, t }) {
+  return function CardTerminal({ callId, attempt, frame, text, truncated, active, enabled, send, appendOutput, t }) {
     const host = useRef(null), screen = useRef(null);
     const [notice, setNotice] = useState(null);
     const [feedback, setFeedback] = useState(null);
@@ -251,9 +251,8 @@ export function createCardTerminal(React, { Terminal, FitAddon, terminalCss }) {
     return h('section', { className: 'dsh-card-terminal', 'data-run-terminal': '', 'aria-label': t('terminal') },
       h('style', null, css),
       h('div', { className: 'dsh-terminal-surface', dir: 'ltr' },
-        h('pre', { className: 'dsh-terminal-command', tabIndex: 0 }, '$ ' + command),
         hasFrame ? h('div', { ref: host, className: 'dsh-terminal-screen' })
-          : h('pre', { className: 'dsh-terminal-text', tabIndex: 0 }, text || t(active ? 'waitingOutput' : 'emptyOutput'))),
+          : h('pre', { className: 'dsh-terminal-text', tabIndex: 0 }, text)),
       !active && text && typeof appendOutput === 'function'
         ? h('button', { type: 'button', className: 'dsh-terminal-insert', onClick: insert }, t('insertTerminal')) : null,
       truncated ? h('p', { className: 'dsh-terminal-notice' }, t('truncated')) : null,

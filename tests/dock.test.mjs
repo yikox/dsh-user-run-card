@@ -8,14 +8,13 @@ import { createCardTerminal } from '../web/terminal.mjs';
 async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } }), executionAvailable = true) {
   let hook = 0;
   const entries = new Map();
-  const values = [], calls = [], effects = [], layoutEffects = [], appended = [];
+  const values = [], calls = [], effects = [], appended = [];
   const binding = { sessionId: 'session' };
   let currentBinding = binding, draft = 'existing draft', draftResult = 'applied', messages;
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
   const react = {
     createElement: h, useId: () => 'script-panel', useCallback: fn => fn,
     useEffect(fn) { effects.push(fn); },
-    useLayoutEffect(fn) { layoutEffects.push(fn); },
     useRef(value) { const i = hook++; return values[i] ??= { current: value }; },
     useState(initial) {
       const i = hook++;
@@ -64,36 +63,35 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
   const bound = descriptor.inject('session');
   const render = (busy = false, next = view) => {
     hook = 0;
-    effects.length = layoutEffects.length = 0;
+    effects.length = 0;
     return walk(dock({ ...bound, useProjection: key => {
       if (key === 'agentPreset') return executionAvailable ? 'collaborative-editor' : 'standard';
       assert.equal(key, 'actionCards');
       return next;
     }, t: key => key, useSession: select => select({ running: busy }) }));
   };
-  return { descriptor, calls, render, proposal, view, effects, layoutEffects, appended, cardTerminal, messages, getDraft: () => draft,
+  return { descriptor, calls, render, proposal, view, effects, appended, cardTerminal, messages, getDraft: () => draft,
     lockDraft: () => { draftResult = 'blocked'; }, replaceBinding: () => { currentBinding = { sessionId: 'session' }; } };
 }
 const by = (nodes, attr, value) => nodes.find(node => node.props[attr] === value);
 const terminal = nodes => nodes.find(node => node.type === 'card-terminal');
 const frame = screen => ({ cols: 100, rows: 18, screen });
 
-test('the reviewed command and finished output share one terminal surface', () => {
-  const CardTerminal = createCardTerminal({
-    createElement: (type, props, ...children) => ({ type, props, children }),
-    useLayoutEffect() {}, useRef: current => ({ current }), useState: value => [value],
-  }, { terminalCss: '' });
-  const command = 'printf hello';
-  for (const [snapshot, outputClass] of [[frame('hello'), 'dsh-terminal-screen'], [undefined, 'dsh-terminal-text']]) {
-    const card = CardTerminal({ command, frame: snapshot, text: 'hello', active: false, appendOutput() {}, t: key => key });
+const renderTerminal = createCardTerminal({
+  createElement: (type, props, ...children) => ({ type, props, children }),
+  useLayoutEffect() {}, useRef: current => ({ current }), useState: value => [value, () => {}],
+}, { terminalCss: '' });
+
+test('the terminal surface contains only the PTY viewport or retained text', () => {
+  for (const [snapshot, text] of [[frame('hello'), 'hello'], [undefined, 'hello'], [undefined, '']]) {
+    const card = renderTerminal({ frame: snapshot, text, active: false, t: key => key });
     const surfaces = card.children.filter(node => node?.props?.className === 'dsh-terminal-surface');
     assert.equal(surfaces.length, 1);
+    const [output] = surfaces[0].children;
+    assert.equal(surfaces[0].children.length, 1);
+    assert.equal(output.props.className, snapshot ? 'dsh-terminal-screen' : 'dsh-terminal-text');
+    assert.deepEqual(output.children, snapshot ? [] : [text]);
     assert.equal(card.children.some(node => node?.type === 'pre'), false);
-    const [reviewed, output] = surfaces[0].children;
-    assert.deepEqual(surfaces[0].children.map(node => node.props.className), ['dsh-terminal-command', outputClass]);
-    assert.deepEqual(reviewed.children, ['$ ' + command]);
-    if (!snapshot) assert.deepEqual(output.children, ['hello']);
-    assert.ok(card.children.some(node => node?.type === 'button' && node.children[0] === 'insertTerminal'));
   }
 });
 
@@ -140,7 +138,7 @@ test('only a trusted triangle click starts one request, showing a spinner while 
   assert.deepEqual(f.calls, [['session', 'card-1', 'run', { sendResult: true }]]);
   const submitting = f.render();
   assert.ok(by(submitting, 'data-run-icon', 'spinner'));
-  assert.equal(by(submitting, 'className', 'dsh-run-code').props.open, false);
+  assert.equal(by(submitting, 'className', 'dsh-run-code'), undefined);
   assert.equal(terminal(submitting).props.active, true);
   assert.equal(terminal(submitting).props.enabled, false);
   assert.equal(by(submitting, 'aria-label', 'run'), undefined);
@@ -287,39 +285,26 @@ test('multiline command content and the optional source path remain complete', a
   assert.equal(f.calls.length, 0);
 });
 
-test('saved stdio renders its foldable text streams and exit code without a terminal', async () => {
+test('saved stdout and stderr appear in one read-only terminal with no extra separator line', async () => {
   const f = await dockFixture();
   f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'first\nsecond\n', stderr: 'warning\n' } };
-  const pane = nodes => by(nodes, 'className', 'dsh-run-output');
   const nodes = f.render();
-  assert.equal(terminal(nodes), undefined);
-  assert.equal(pane(nodes).props.open, true);
+  assert.equal(nodes.filter(node => node.type === 'card-terminal').length, 1);
   assert.ok(nodes.some(node => node.children.includes('exitCode') && node.children.includes('0')));
-  const stdout = by(nodes, 'aria-label', 'stdout');
-  const area = { scrollHeight: 200, scrollTop: 0 };
-  stdout.props.ref.current = area;
-  f.layoutEffects[0]();
-  assert.equal(area.scrollTop, 200);
-
-  pane(nodes).props.onToggle({ currentTarget: { open: false } });
-  const folded = f.render();
-  assert.equal(pane(folded).props.open, false);
-  assert.equal(by(folded, 'aria-label', 'stdout'), undefined);
-  pane(folded).props.onToggle({ currentTarget: { open: true } });
-  const reopened = f.render();
-  assert.equal(by(reopened, 'aria-label', 'stdout').children[0], 'first\nsecond\n');
-  assert.equal(by(reopened, 'aria-label', 'stderr').children[0], 'warning\n');
+  const { props } = terminal(nodes);
+  assert.equal(props.frame, undefined);
+  assert.equal(props.text, 'first\nsecond\nwarning\n');
+  assert.equal(props.enabled, false);
   assert.deepEqual(f.calls, []);
 });
 
-test('a new terminal startup failure without a frame does not fall back to stdio', async () => {
+test('a terminal startup failure shows the status and no fabricated output', async () => {
   const f = await dockFixture();
   f.view.decisions['card-1'] = { phase: 'terminal-unavailable', data: { attempt: 1, executor: 'bash-sandbox' } };
   const nodes = f.render();
   assert.equal(by(nodes, 'role', 'status').children[0], 'terminal-unavailable');
-  assert.equal(by(nodes, 'className', 'dsh-run-output'), undefined);
   assert.equal(terminal(nodes).props.frame, undefined);
-  assert.equal(terminal(nodes).props.text, undefined);
+  assert.equal(terminal(nodes).props.text, '');
   assert.equal(terminal(nodes).props.active, false);
   assert.equal(terminal(nodes).props.enabled, false);
 });
@@ -334,35 +319,23 @@ test('outside the collaborative editor the card displays without execution contr
   assert.ok(expanded.some(n => n.children.includes('wrong-preset')));
   assert.equal(f.calls.length, 0);
   f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'previous output\n' } };
-  assert.equal(by(f.render(), 'aria-label', 'stdout').children[0], 'previous output\n');
+  assert.equal(terminal(f.render()).props.text, 'previous output\n');
 });
 
-test('each output box has an arrow that appends only that stream, without sending', async () => {
+test('the terminal inserts all retained output into the draft without sending', async () => {
   const f = await dockFixture();
-  const stdout = '  build output\nsecond line\n';
+  const stdout = '  build output\nsecond line';
   const stderr = 'error output\tfrom tool\n';
+  const text = stdout + '\n' + stderr;
   f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 2, exitCode: 1, stdout, stderr, truncated: true } };
-  const expanded = f.render();
-  const frames = expanded.filter(node => node.props.className === 'dsh-run-stream-wrap');
-  const stdoutArrow = by(expanded, 'aria-label', 'insertStdout');
-  const stderrArrow = by(expanded, 'aria-label', 'insertStderr');
-  assert.equal(frames.length, 2);
-  for (const [index, channel, arrow] of [[0, 'stdout', stdoutArrow], [1, 'stderr', stderrArrow]]) {
-    assert.equal(frames[index].children[0].props['aria-label'], channel);
-    assert.equal(frames[index].children[1], arrow);
-    assert.equal(arrow.props.type, 'button');
-    assert.equal(arrow.children[0].props['data-run-icon'], 'insert');
-  }
-  const trusted = { nativeEvent: { isTrusted: true } };
-  stdoutArrow.props.onClick({ nativeEvent: { isTrusted: false } });
+  const card = renderTerminal(terminal(f.render()).props);
+  const buttons = card.children.filter(node => node?.type === 'button');
+  assert.deepEqual(buttons.map(button => button.children[0]), ['insertTerminal']);
+  buttons[0].props.onClick({ nativeEvent: { isTrusted: false } });
   assert.equal(f.getDraft(), 'existing draft');
-  stderrArrow.props.onClick(trusted);
-  assert.deepEqual(f.appended, [stderr]);
-  assert.equal(f.getDraft(), 'existing draft\n\n' + stderr);
-  stdoutArrow.props.onClick(trusted);
-  assert.deepEqual(f.appended, [stderr, stdout]);
-  assert.equal(f.getDraft(), 'existing draft\n\n' + stderr + '\n\n' + stdout);
-  assert.ok(f.render().some(node => node.props['aria-live'] === 'polite' && node.children.includes('inserted')));
+  buttons[0].props.onClick({ nativeEvent: { isTrusted: true } });
+  assert.deepEqual(f.appended, [text]);
+  assert.equal(f.getDraft(), 'existing draft\n\n' + text);
   assert.deepEqual(f.calls, []);
 });
 
@@ -370,13 +343,11 @@ test('a blocked draft or a stale session binding never replaces or submits text'
   const f = await dockFixture();
   f.view.decisions['card-1'] = { phase: 'succeeded', data: { exitCode: 0, stdout: 'done' } };
   f.lockDraft();
-  assert.equal(by(f.render(), 'aria-label', 'insertStderr'), undefined);
-  const click = () => by(f.render(), 'aria-label', 'insertStdout').props.onClick({ nativeEvent: { isTrusted: true } });
-  click();
-  assert.ok(f.render().some(node => node.children.includes('insertBlocked')));
+  const { appendOutput, text } = terminal(f.render()).props;
+  assert.equal(appendOutput(text), false);
   assert.equal(f.appended.length, 1);
   f.replaceBinding();
-  click();
+  assert.equal(appendOutput(text), false);
   assert.equal(f.appended.length, 1);
   assert.equal(f.getDraft(), 'existing draft');
   assert.deepEqual(f.calls, []);
@@ -405,7 +376,7 @@ test('rerun and stop use the projected attempt, keep the spinner through acknowl
   assert.equal(by(submitting, 'role', 'status').children[0], 'submitting');
   assert.equal(terminal(submitting).props.attempt, 2);
   assert.equal(terminal(submitting).props.frame, undefined);
-  assert.equal(terminal(submitting).props.text, undefined);
+  assert.equal(terminal(submitting).props.text, '');
   assert.equal(terminal(submitting).props.appendOutput, undefined);
   await new Promise(setImmediate);
   assert.equal(by(f.render(), 'role', 'status').children[0], 'running');
@@ -495,11 +466,11 @@ test('a normal card accepts input on the inline command PTY and keeps the final 
   const { props: live } = terminal(running);
   const detail = by(running, 'className', 'dsh-run-content');
   assert.equal(detail.children.filter(n => n?.type === f.cardTerminal).length, 1);
-  assert.equal(by(running, 'className', 'dsh-run-output'), undefined);
+  assert.equal(by(running, 'className', 'dsh-run-code'), undefined);
   assert.ok(by(running, 'aria-label', 'stop'));
   assert.equal(live.active, true);
   assert.equal(live.callId, 'card-1');
-  assert.equal(live.command, f.proposal.details.command);
+  assert.equal(Object.hasOwn(live, 'command'), false);
   assert.equal(live.attempt, 1);
   assert.equal(live.frame, liveFrame);
   assert.equal(live.enabled, true);
@@ -513,7 +484,11 @@ test('a normal card accepts input on the inline command PTY and keeps the final 
     stdout: 'Done', terminalFrame: finalFrame, exitCode: 0, truncated: true } };
   const finished = f.render();
   const { props: result } = terminal(finished);
-  assert.equal(by(finished, 'className', 'dsh-run-output'), undefined);
+  assert.equal(finished.filter(node => node.type === 'card-terminal').length, 1);
+  assert.equal(Object.hasOwn(result, 'command'), false);
+  assert.equal(by(finished, 'aria-label', 'command'), undefined);
+  by(finished, 'className', 'dsh-run-code').props.onToggle({ currentTarget: { open: true } });
+  assert.equal(by(f.render(), 'aria-label', 'command').children[0], f.proposal.details.command);
   assert.equal(by(finished, 'aria-label', 'stop'), undefined);
   assert.equal(result.frame, finalFrame);
   assert.equal(result.enabled, false);

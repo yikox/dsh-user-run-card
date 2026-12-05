@@ -1,4 +1,4 @@
-export function createClient({ createElement: h, useCallback, useEffect, useId, useLayoutEffect, useRef, useState }, CardTerminal) {
+export function createClient({ createElement: h, useCallback, useEffect, useId, useRef, useState }, CardTerminal) {
   const zh = {
     panel: '运行请求', pending: '待运行', busy: '等会话空闲后再运行', other: '其他运行请求', dismissed: '未运行', replaced: '已被新请求替换',
     executor: '执行器', workdir: '目录', script: '脚本', command: '命令',
@@ -11,13 +11,12 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     'not-finished': '运行尚未结束。', stopError: '未能确认停止，请查看运行状态。',
     unknownHelp: '未确认启动。刷新查看原卡，勿重复提交。', errorCode: '错误码',
     requestUnavailable: '运行请求暂不可用，未启动。', 'read-only': '当前会话为只读，未启动。',
-    exitCode: '退出码', signal: '信号', stdout: '标准输出', stderr: '错误输出', truncated: '仅保留末尾输出。',
-    output: '输出', waitingOutput: '等待输出…', emptyOutput: '无输出',
+    exitCode: '退出码', signal: '信号', truncated: '仅保留末尾输出。',
     sendResultNotice: '命令退出后，保留的终端输出（可能含输入回显）将发送给 AI。',
     'legacy-run': '这张旧卡仅供审阅。要运行，请让 AI 重新出卡。',
     autoSendUnconfirmed: '未能确认自动发送，请先查看会话，再按需手动发送。',
     cardRunning: '运行卡执行中', cardFinished: '运行卡已结束',
-    insertStdout: '将标准输出填入输入框', insertStderr: '将错误输出填入输入框', inserted: '已填入', insertBlocked: '输入框暂不可用',
+    inserted: '已填入', insertBlocked: '输入框暂不可用',
     terminal: '终端', insertTerminal: '将终端输出填入输入框', terminalInput: '终端键盘输入',
     terminalInputPaused: '终端输入暂不可用',
     'terminal-unavailable': '终端不可用，未改用其他方式运行。',
@@ -47,13 +46,12 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     'not-finished': 'The run has not ended.', stopError: 'Stop could not be confirmed. Check the run status.',
     unknownHelp: 'Start unconfirmed. Refresh this card; do not resubmit.', errorCode: 'Error code',
     requestUnavailable: 'The request is unavailable. Nothing started.', 'read-only': 'The session is read-only. Nothing started.',
-    exitCode: 'Exit code', signal: 'Signal', stdout: 'Standard output', stderr: 'Standard error', truncated: 'Only the tail of the output is shown.',
-    output: 'Output', waitingOutput: 'Waiting for output…', emptyOutput: 'No output',
+    exitCode: 'Exit code', signal: 'Signal', truncated: 'Only the tail of the output is shown.',
     sendResultNotice: 'When the command exits, the retained terminal output (which may include echoed input) will be sent to AI.',
     'legacy-run': 'This old card is for review only. Ask AI for a new card to run the command.',
     autoSendUnconfirmed: 'Automatic delivery could not be confirmed. Check the conversation before sending manually.',
     cardRunning: 'Run card in progress', cardFinished: 'Run card finished',
-    insertStdout: 'Add standard output to the prompt', insertStderr: 'Add standard error to the prompt', inserted: 'Added', insertBlocked: 'The input is unavailable',
+    inserted: 'Added', insertBlocked: 'The input is unavailable',
     terminal: 'Terminal', insertTerminal: 'Add terminal output to the prompt', terminalInput: 'Terminal keyboard input',
     terminalInputPaused: 'Terminal input unavailable',
     'terminal-unavailable': 'The terminal is unavailable. No fallback was used.',
@@ -95,7 +93,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
 .dsh-run-icon { width:28px; height:28px; flex:none; padding:0; color:var(--dsw-alias-label-primary); }
 .dsh-run-icon:not(:disabled):hover { background:var(--dsw-alias-hover-l1,var(--dsw-alias-border-l1)); }
 .dsh-run-icon:disabled { cursor:default; color:var(--dsw-alias-label-tertiary); }
-.dsh-run-toggle:focus-visible,.dsh-run-icon:focus-visible,.dsh-run-output > summary:focus-visible,.dsh-run-code > summary:focus-visible,.dsh-run-other > summary:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
+.dsh-run-toggle:focus-visible,.dsh-run-icon:focus-visible,.dsh-run-code > summary:focus-visible,.dsh-run-other > summary:focus-visible { outline:2px solid currentColor; outline-offset:-2px; }
 .dsh-run-spin { animation:dsh-run-spin 0.85s linear infinite; }
 @keyframes dsh-run-spin { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion:reduce) { .dsh-run-spin { animation:none; } }
@@ -106,16 +104,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
 .dsh-run-inputs > span { min-width:0; max-width:100%; }
 .dsh-run-inputs code { white-space:pre-wrap; }
 .dsh-run-content pre { margin:4px 0 8px; padding:6px 8px; border:1px solid var(--dsw-alias-border-l1); border-radius:var(--dsw-radius-sm); white-space:pre-wrap; overflow-wrap:anywhere; text-align:left; }
-.dsh-run-content b { font-weight:500; }
-.dsh-run-output { margin:4px 0 0; border-top:1px solid var(--dsw-alias-border-l1); }
-.dsh-run-output > summary,.dsh-run-code > summary { padding:4px 0; cursor:pointer; color:var(--dsw-alias-label-secondary); }
-.dsh-run-output p { margin:0 0 4px; color:var(--dsw-alias-label-tertiary); }
-.dsh-run-stream-wrap { position:relative; margin:4px 0 8px; }
-.dsh-run-output .dsh-run-stream { margin:0; max-height:min(21vh,168px); overflow:auto; border:0; background:#101114; color:#eaeaea; }
-.dsh-run-stream-wrap[data-insertable] .dsh-run-stream { padding-right:40px; }
-.dsh-run-insert { position:absolute; top:4px; right:9px; width:24px; height:24px; color:#eaeaea; }
-.dsh-run-insert:not(:disabled):hover { background:#ffffff20; }
-.dsh-run-insert-feedback { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.dsh-run-code > summary { padding:4px 0; cursor:pointer; color:var(--dsw-alias-label-secondary); }
 .dsh-run-tag { flex:none; font-size:11px; color:var(--dsw-alias-label-tertiary); }
 .dsh-run-options { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; margin:4px 0 2px; font-size:12px; }
 .dsh-run-options label { display:inline-flex; align-items:center; gap:6px; }
@@ -136,7 +125,6 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
   const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied', 'terminal-unavailable']);
   const svg = (variant, ...children) => h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true, 'data-run-icon': variant }, ...children);
   const playIcon = () => svg('play', h('path', { d: 'M5 3.5 13 8 5 12.5Z', fill: 'currentColor' }));
-  const insertIcon = () => svg('insert', h('path', { d: 'M8 3.5v9m-3.5-3.5L8 12.5 11.5 9', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
   const stopIcon = () => svg('stop', h('rect', { x: 4, y: 4, width: 8, height: 8, rx: 1, fill: 'currentColor' }));
   const rerunIcon = () => svg('rerun', h('path', { d: 'M3.5 7a4.7 4.7 0 1 1 .5 4.2M3.5 3.8V7h3.2', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
   const removeIcon = () => svg('trash', h('path', { d: 'M3 4.5h10 M6 4.5v-2h4v2 M4.5 4.5l.6 9h5.8l.6-9 M7 7v4 M9 7v4', stroke: 'currentColor', strokeWidth: 1.15, strokeLinecap: 'round', strokeLinejoin: 'round', fill: 'none' }));
@@ -145,44 +133,6 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     h('span', { className: 'dsh-run-spin', style: { display: 'grid' } }, svg('spinner',
       h('circle', { cx: 8, cy: 8, r: 5.5, fill: 'none', stroke: 'currentColor', strokeOpacity: 0.25, strokeWidth: 1.75 }),
       h('path', { d: 'M8 2.5A5.5 5.5 0 0 1 13.5 8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round' }))));
-  function SavedOutputText({ channel, text, appendOutput, t }) {
-    const ref = useRef(null);
-    const [feedback, setFeedback] = useState(null);
-    const label = t(channel);
-    const insertLabel = t(channel === 'stdout' ? 'insertStdout' : 'insertStderr');
-    useLayoutEffect(() => {
-      if (ref.current) ref.current.scrollTop = ref.current.scrollHeight;
-    }, []);
-    function insert(event) {
-      if (!event.nativeEvent?.isTrusted) return;
-      try {
-        setFeedback(appendOutput(text) ? 'inserted' : 'insertBlocked');
-      } catch {
-        setFeedback('insertBlocked');
-      }
-    }
-    return h('div', null, h('b', null, label),
-      h('div', { className: 'dsh-run-stream-wrap', 'data-insertable': appendOutput ? '' : undefined },
-        h('pre', {
-          ref, dir: 'ltr', tabIndex: 0, className: 'dsh-run-stream', 'aria-label': label,
-        }, text),
-        appendOutput ? h('button', { type: 'button', className: 'dsh-run-icon dsh-run-insert', 'aria-label': insertLabel,
-          title: feedback === 'insertBlocked' ? t(feedback) : insertLabel, onClick: insert }, insertIcon()) : null,
-        appendOutput ? h('span', { className: 'dsh-run-insert-feedback', 'aria-live': 'polite' }, feedback ? t(feedback) : '') : null));
-  }
-  function SavedOutput({ data, open, setOpen, appendOutput, t }) {
-    const stdout = typeof data?.stdout === 'string' ? data.stdout : '';
-    const stderr = typeof data?.stderr === 'string' ? data.stderr : '';
-    return h('details', { className: 'dsh-run-output', open, onToggle: event => setOpen(event.currentTarget.open) },
-      h('summary', null, t('output')),
-      open ? [
-        stdout ? h(SavedOutputText, { key: 'stdout', channel: 'stdout', text: stdout, appendOutput, t }) : null,
-        stderr ? h(SavedOutputText, { key: 'stderr', channel: 'stderr', text: stderr, appendOutput, t }) : null,
-        !stdout && !stderr && data?.truncated !== true ? h('p', { key: 'empty' }, t('emptyOutput')) : null,
-        data?.truncated === true ? h('p', { key: 'truncated' }, t('truncated')) : null,
-      ] : null);
-  }
-
   const unavailableReasons = new Set(['unknown', 'unavailable', 'not-live-root', 'closing']);
   const errorCodePattern = /^[a-z][a-z0-9-]{0,31}\/[a-z][a-z0-9-]{0,63}$/;
   const hasRunDetails = proposal => typeof proposal.details?.command === 'string' && typeof proposal.details?.workdir === 'string';
@@ -337,20 +287,22 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
   }
 
   function RunDetails({ id, expanded, proposal, revisedFrom, run, viewAttempt, codeOpen, setCodeOpen,
-    outputOpen, setOutputOpen, agentBusy, send, appendOutput, t }) {
+    agentBusy, send, appendOutput, t }) {
     const { workdir, command, scriptPath } = proposal.details;
     const { phase, pending, unconfirmed, canDismiss, data, errorCode } = run;
     const output = isActive(phase) ? data.liveOutput : data;
-    // A missing frame alone does not identify a historical stdio record.
-    const savedStdio = run.final && !run.spinning && !data.terminalFrame
-      && (typeof data.stdout === 'string' || typeof data.stderr === 'string');
+    // Live terminals already merge both streams. Older records may store stderr separately.
+    const stdout = typeof output?.stdout === 'string' ? output.stdout : '';
+    const stderr = typeof output?.stderr === 'string' ? output.stderr : '';
+    const separator = stdout && stderr && !stdout.endsWith('\n') && !stderr.startsWith('\n') ? '\n' : '';
+    const text = stdout + separator + stderr;
     return h('div', { id, className: 'dsh-run-content', hidden: !expanded }, expanded ? [
       h('div', { key: 'inputs', className: 'dsh-run-inputs' },
         h('span', null, t('workdir'), ': ', h('code', { dir: 'ltr' }, workdir)),
         typeof scriptPath === 'string' ? h('span', null, t('script'), ': ', h('code', { dir: 'ltr' }, scriptPath)) : null),
-      h('details', { key: 'command-' + viewAttempt, className: 'dsh-run-code', open: codeOpen,
+      !run.spinning ? h('details', { key: 'command-' + viewAttempt, className: 'dsh-run-code', open: codeOpen,
         onToggle: event => setCodeOpen(event.currentTarget.open) },
-        h('summary', null, t('command')), codeOpen ? h('pre', { dir: 'ltr', 'aria-label': t('command') }, command) : null),
+        h('summary', null, t('command')), codeOpen ? h('pre', { dir: 'ltr', 'aria-label': t('command') }, command) : null) : null,
       revisedFrom ? h('div', { key: 'revisedFrom' }, t('revisedFrom'), ': ', revisedFrom.title) : null,
       run.final && run.showRun ? h('div', { key: 'lastExecutor' }, t('lastExecutor'), ': ', t(run.actualExecutor ?? SANDBOX_EXECUTOR)) : null,
       pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, run.legacy ? null : t(run.executionAvailable ? 'scope' : 'wrong-preset'),
@@ -361,11 +313,10 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
         ? h('div', { key: 'exit' }, t('exitCode'), ': ', String(data.exitCode)) : null,
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
       data.autoSendUnconfirmed === true ? h('p', { key: 'autoSendUnconfirmed', role: 'status' }, t('autoSendUnconfirmed')) : null,
-      savedStdio ? h(SavedOutput, { key: 'output-' + viewAttempt, data, appendOutput, open: outputOpen, setOpen: setOutputOpen, t })
-        : run.spinning || run.final ? h(CardTerminal, { key: 'terminal-' + viewAttempt, callId: proposal.callId, attempt: viewAttempt, command,
-          frame: output?.terminalFrame, text: output?.stdout, truncated: output?.truncated === true, active: run.spinning,
-          enabled: run.executionAvailable && !run.legacy && !agentBusy && run.canStop && data.terminalReady === true && run.auxiliary !== 'stopping',
-          send, appendOutput: run.final && !run.spinning ? appendOutput : undefined, t }) : null,
+      run.spinning || run.final ? h(CardTerminal, { key: 'terminal-' + viewAttempt, callId: proposal.callId, attempt: viewAttempt,
+        frame: output?.terminalFrame, text, truncated: output?.truncated === true, active: run.spinning,
+        enabled: run.executionAvailable && !run.legacy && !agentBusy && run.canStop && data.terminalReady === true && run.auxiliary !== 'stopping',
+        send, appendOutput: run.final && !run.spinning ? appendOutput : undefined, t }) : null,
     ] : null);
   }
 
@@ -378,7 +329,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
     const viewAttempt = run.spinning && !isActive(run.phase) ? run.attempt + 1 : run.attempt;
     const choices = panes?.attempt === viewAttempt ? panes : undefined;
     const expanded = run.phase !== 'removed' && (choices?.expanded ?? (run.spinning || (primary && (run.pending || run.final))));
-    const codeOpen = choices?.code ?? (!run.spinning && !FINISHED_PHASES.has(run.phase));
+    const codeOpen = choices?.code ?? !FINISHED_PHASES.has(run.phase);
     const setPane = useCallback((name, open) => setPanes(previous => ({
       ...(previous?.attempt === viewAttempt ? previous : { attempt: viewAttempt }), [name]: open,
     })), [viewAttempt]);
@@ -406,7 +357,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
         h(RowAction, { run, agentBusy, noticeId, t })),
       h(RunOptions, { run, noticeId, t }),
       h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, viewAttempt, codeOpen,
-        setCodeOpen: value => setPane('code', value), outputOpen: choices?.output ?? true, setOutputOpen: value => setPane('output', value),
+        setCodeOpen: value => setPane('code', value),
         agentBusy, send, appendOutput, t }));
   }
 
