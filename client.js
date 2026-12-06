@@ -1,4 +1,7 @@
-export function createClient({ createElement: h, useCallback, useEffect, useId, useRef, useState }, CardTerminal) {
+import { registerCompareCard } from './web/compare-card.mjs';
+
+export function createClient(react, CardTerminal) {
+  const { createElement: h, useCallback, useEffect, useId, useRef, useState } = react;
   const zh = {
     panel: '运行请求', pending: '待运行', busy: '等会话空闲后再运行', other: '其他运行请求', dismissed: '未运行', replaced: '已被新请求替换',
     executor: '执行器', workdir: '目录', script: '脚本', command: '命令',
@@ -414,6 +417,7 @@ export function createClient({ createElement: h, useCallback, useEffect, useId, 
   return {
     inject: ['locale', 'slots', 'actionCards', 'remote', 'remote.actionCards', 'conversation', 'sessions'],
     apply(ctx) {
+      registerCompareCard(ctx, react);
       ctx.effect(() => ctx.locale.register('userRunCard', { en, zh }), 'user-run-card: messages');
       ctx.effect(() => ctx.actionCards.register({ action: ACTION, locale: 'userRunCard', Body: TailFallback }), 'user-run-card: fallback body');
       for (const [name, showLabel] of [['sidebar.session.row.trailing', false], ['sidebar.session.row.hover', true]]) {

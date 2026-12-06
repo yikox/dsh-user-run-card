@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { isDraft } from './bash.mjs';
 import { queryWorkspace } from './bash-query.mjs';
+import { COMPARE_ACTION, compareDetails } from './compare.mjs';
 import { createRunCard } from './runner.mjs';
 
 export const name = 'user-run-card';
@@ -46,6 +47,22 @@ export function apply(ctx) {
     message: 'Provide the complete Bash text (up to 16 KiB), the absolute working directory, an absolute scriptPath for a file, executor: bash-sandbox (default) or bash, and revises only when referencing a prior card.',
   }));
   ctx.effect(() => ctx.actionCards.register(runner.kind), 'user-run-card: action kind');
+  ctx.effect(() => ctx.actionCards.register({
+    action: COMPARE_ACTION,
+    skill: 'code-compare-card',
+    details: compareDetails,
+    invitation: 'The user can open the read-only comparison. Finish with a short answer so the card is shown.',
+    verbs: {},
+    async act() { return { status: 'refused', reason: 'unavailable' }; },
+  }), 'user-run-card: code comparison kind');
+  ctx.effect(() => ctx.tools.guard(({ agent, name, arguments: args }) => {
+    if (!agent || name !== 'propose_action' || args?.action !== COMPARE_ACTION) return;
+    // The shared projection replaces earlier undecided cards when admitting a proposal.
+    const { proposals, decisions } = ctx.actionCards.view(agent.session);
+    if (Object.values(proposals).some(card => card.action !== COMPARE_ACTION && !Object.hasOwn(decisions, card.callId))) {
+      return 'A pending action card would be replaced. Ask the user to handle it before offering a code comparison.';
+    }
+  }), 'user-run-card: protect pending cards');
   ctx.effect(() => ctx.tools.register({
     name: 'manage_run_cards',
     description: [

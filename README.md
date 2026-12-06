@@ -1,12 +1,20 @@
-# 运行请求卡
+# DeepSeek Harness 卡片
 
-DeepSeek Harness「协作编辑（只改不测）」的 Bash 运行卡。Agent 可直接做简单的工作区查询；建环境、装依赖、编译和测试仍由用户审阅后点击运行。
+`dsh-user-run-card` 提供 Bash 运行请求卡和只读代码对比卡。在「协作编辑（只改不测）」中，Agent 可直接做简单的工作区查询；建环境、装依赖、编译和测试仍由用户审阅后点击运行。
 
 ## 安装
 
-在 Harness 的「插件 → 添加插件」输入 `dsh-user-run-card` 并启用。需要 Harness 0.2.2-rc.5 和支持 Bash 终端的 POSIX 环境。默认执行器需要本机 Bash 沙箱；会话不能是只读。在 `collaborative-editor` 预设的 `skill-filesystem.config.customSkillDirs` 加入插件包内的 `skills` 目录，再用该预设开启会话。已配置过运行卡的原预设不用重配。
+在 Harness 0.2.2-rc.5 的「插件 → 添加插件」输入 `dsh-user-run-card` 并启用。在会话预设的 `skill-filesystem.config.customSkillDirs` 加入插件包内的 `skills` 目录，再用该预设开启会话。已配置过运行卡的原预设不用重配。
 
-## 使用
+运行请求卡仅在 `collaborative-editor` 预设中可执行，需要支持 Bash 终端的 POSIX 环境及可写的会话。默认执行器还需要本机 Bash 沙箱。
+
+## 查看代码对比
+
+对 Agent 说「用对比卡展示这次改动前后的代码」，然后点回答下方的「查看对比」。左侧切换文件，中间并排显示修改前后、有独立行号且同步滚动，右侧显示 Agent 写的变更备注。绿色（+）是新增，红色（−）是删除。
+
+对比卡只展示会话里提供的代码快照，不会执行命令或应用改动。已有待处理的操作卡时，先处理它，再请求对比。Agent 出卡参数见 [对比卡技能](skills/code-compare-card/SKILL.md)。
+
+## 使用运行请求卡
 
 - **直接查询**：Agent 可用 `bash_query` 查询当前目录（`pwd`）、列目录（`ls`／`ls -a`）或读取小型 UTF-8 文本（`cat <文件>`）。只读取工作区，不启动 Bash，不支持管道、重定向或变量展开。复杂文件查询仍用 `read`、`grep`、`glob`。
 - **运行或停止**：待运行时默认展开命令。核对脚本和目录后点 ▶，在卡片内打开终端。运行中可点击终端输入，或点 ■ 停止；命令退出后终端只读，不会留下 Bash 提示符。收起卡片不会中断运行。
