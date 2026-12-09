@@ -6,7 +6,7 @@
 
 在 Harness 0.2.2-rc.5 的「插件 → 添加插件」输入 `dsh-user-run-card` 并启用。在会话预设的 `skill-filesystem.config.customSkillDirs` 加入插件包内的 `skills` 目录，再用该预设开启会话。已配置过运行卡的原预设不用重配。
 
-运行请求卡仅在 `collaborative-editor` 预设中可执行，需要支持 Bash 终端的 POSIX 环境及可写的会话。默认执行器还需要本机 Bash 沙箱。
+运行请求卡可在 `collaborative-editor`（协作编辑）和 `orchestration`（编排模式）的主会话执行。编排模式须先退出 `/plan`，并由用户点击「运行」；子 Agent 不能出卡或运行。需要支持 Bash 终端的 POSIX 环境及可写会话，默认执行器还需要本机 Bash 沙箱。
 
 ## 查看代码对比
 

@@ -294,11 +294,51 @@ test('other presets cannot propose or start a card, and the editor cannot run or
   assert.match(f.runner.guard({ agent: f.agent, name: 'cua' }), /cannot/u);
   assert.match(f.runner.guard({ agent: f.agent, name: 'bash' }), /cannot/u);
   f.setPreset('standard');
-  assert.match(f.runner.guard(proposal), /collaborative editor/u);
+  assert.match(f.runner.guard(proposal), /Collaborative editor or Orchestration mode/u);
   f.ctx.sandboxPolicy.resolve = () => assert.fail('should not resolve sandbox for other presets');
   assert.equal((await f.click()).reason, 'wrong-preset');
   assert.deepEqual(f.specs, []);
   assert.deepEqual(Object.keys(f.decisions), []);
+});
+
+test('Orchestration uses a human-reviewed run and returns the result to the lead without expanding permissions', async t => {
+  const f = await fixture(t);
+  f.setPreset('orchestration');
+  let state = { active: false };
+  f.ctx.agentPresets.serviceFor = (agent, key) => {
+    assert.equal(agent, f.agent);
+    assert.equal(key, 'planMode');
+    return state && { get: () => state };
+  };
+  const proposal = { agent: f.agent, name: 'propose_action', arguments: { action: ACTION } };
+  assert.equal(f.runner.guard(proposal), undefined);
+  assert.equal(f.runner.canUse(f.agent), true);
+  assert.equal(f.runner.canQuery(f.agent), false);
+  assert.deepEqual(f.specs, []);
+  assert.equal((await f.runner.kind.act(f.agent, f.proposal, 'run', {})).reason, 'invalid-run');
+  for (const plan of [{ active: true }, { active: false, pending: true }]) {
+    state = plan;
+    assert.match(f.runner.guard(proposal), /outside \/plan/u);
+    assert.equal((await f.click()).reason, 'plan-mode-active');
+  }
+  state = undefined;
+  assert.equal((await f.click()).reason, 'unavailable');
+  state = { active: false };
+  const deferred = f.click();
+  state = { active: false, pending: true };
+  assert.equal((await deferred).reason, 'plan-mode-active');
+  state = { active: false };
+  assert.equal((await f.click(f.proposal, 'run', { executor: 'bash' })).reason, 'full-access-required');
+  f.policy.mode = 'read-only';
+  assert.equal((await f.click()).reason, 'read-only');
+  f.policy.mode = 'workspace-write';
+  assert.equal(f.specs.length, 0);
+  assert.equal((await f.click()).status, 'accepted');
+  await f.runner.waitForRuns();
+  assert.equal(f.specs.length, 1);
+  assert.deepEqual(f.confinements[0].policy.additionalWritableRoots, []);
+  assert.equal(f.specs[0].argv.at(-1), f.proposal.details.command);
+  assert.deepEqual(f.followups.map(resultOf).map(({ exitCode, terminal }) => [exitCode, terminal]), [[0, 'hello']]);
 });
 
 test('a busy, dead, or child agent cannot start a card', async t => {

@@ -89,13 +89,13 @@ export function apply(ctx) {
     output: { schema: toolSchema(queryOutput), render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     async execute(args, { agent, parent, signal }) {
       const unavailable = { status: 'refused', reason: 'Not available outside the live collaborative editor conversation.' };
-      if (parent !== undefined || signal.aborted || !runner.canUse(agent)) return unavailable;
+      if (parent !== undefined || signal.aborted || !runner.canQuery(agent)) return unavailable;
       const parsed = queryArgs.safeParse(args);
       if (!parsed.success) return { status: 'refused', reason: 'Provide a single command of at most 4096 characters.' };
       const result = await queryWorkspace(ctx, parsed.data.command, agent.session, signal);
-      return runner.canUse(agent) && !signal.aborted ? result : unavailable;
+      return runner.canQuery(agent) && !signal.aborted ? result : unavailable;
     },
-  }, { when: ({ agent }) => runner.canUse(agent) }), 'user-run-card: read-only Bash queries');
+  }, { when: ({ agent }) => runner.canQuery(agent) }), 'user-run-card: read-only Bash queries');
   ctx.effect(() => ctx.tools.guard(runner.guard), 'user-run-card: enforce preset policy');
   ctx.on('agent/created', ({ agent }) => runner.recover(agent));
   ctx.on('agent/disposed', ({ agent }) => runner.stopAgent(agent));

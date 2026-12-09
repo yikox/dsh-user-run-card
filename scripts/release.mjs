@@ -76,7 +76,7 @@ function checkArchive(version) {
   if (pack?.name !== packageName || pack.version !== version || typeof pack.integrity !== 'string'
     || !pack.integrity.startsWith('sha512-') || !Array.isArray(pack.files)) throw new Error('npm 预检未返回有效的安装包清单。');
   const files = new Set(pack.files.map(entry => entry.path));
-  const expected = ['package.json', 'README.md', 'dist/client.js', 'cordis.patch.yml', 'src/host.mjs', 'src/compare.mjs',
+  const expected = ['package.json', 'README.md', 'dist/client.js', 'cordis.patch.yml', 'src/host.mjs', 'src/compare.mjs', 'src/run-presets.mjs',
     'skills/user-run-card/SKILL.md', 'skills/code-compare-card/SKILL.md'];
   const allowed = /^(?:package\.json|README\.md|LICENSE(?:\.md)?|dist\/client\.js|cordis\.patch\.yml|src\/[\w.-]+\.mjs|skills\/[\w-]+\/SKILL\.md)$/u;
   if (expected.some(file => !files.has(file)) || [...files].some(file => !allowed.test(file))) {

@@ -1,4 +1,5 @@
 import { registerCompareCard } from './web/compare-card.mjs';
+import { isRunCardPreset } from './src/run-presets.mjs';
 
 export function createClient(react, CardTerminal) {
   const { createElement: h, useCallback, useEffect, useId, useRef, useState } = react;
@@ -10,7 +11,8 @@ export function createClient(react, CardTerminal) {
     scope: '不限时', run: '运行', rerun: '重跑', stop: '停止', stopping: '正在停止', cancel: '不运行',
     remove: '删除运行请求', removeHint: '从列表删除，保留会话记录', removing: '正在删除', removeError: '未能确认删除，请刷新查看或重试。',
     submitting: '提交中', unknown: '状态待确认', previewOnly: '仅查看',
-    'wrong-preset': '请在「协作编辑（只改不测）」中运行。', 'stale-attempt': '运行状态已变化，请查看当前卡片。',
+    'wrong-preset': '请在「协作编辑（只改不测）」或「编排模式」中运行。', 'stale-attempt': '运行状态已变化，请查看当前卡片。',
+    'plan-mode-active': '请先退出计划模式，再运行此卡片。',
     'not-finished': '运行尚未结束。', stopError: '未能确认停止，请查看运行状态。',
     unknownHelp: '未确认启动。刷新查看原卡，勿重复提交。', errorCode: '错误码',
     requestUnavailable: '运行请求暂不可用，未启动。', 'read-only': '当前会话为只读，未启动。',
@@ -45,7 +47,8 @@ export function createClient(react, CardTerminal) {
     scope: 'No time limit', run: 'Run', rerun: 'Run again', stop: 'Stop', stopping: 'Stopping', cancel: 'Do not run',
     remove: 'Delete run request', removeHint: 'Remove from the list, keep the session record', removing: 'Removing', removeError: 'Removal could not be confirmed. Refresh or try again.',
     submitting: 'Submitting', unknown: 'Status unconfirmed', previewOnly: 'Review only',
-    'wrong-preset': 'Run this card in the collaborative editor preset.', 'stale-attempt': 'The run changed. Check the current card.',
+    'wrong-preset': 'Run this card in Collaborative editor or Orchestration mode.', 'stale-attempt': 'The run changed. Check the current card.',
+    'plan-mode-active': 'Leave plan mode before running this card.',
     'not-finished': 'The run has not ended.', stopError: 'Stop could not be confirmed. Check the run status.',
     unknownHelp: 'Start unconfirmed. Refresh this card; do not resubmit.', errorCode: 'Error code',
     requestUnavailable: 'The request is unavailable. Nothing started.', 'read-only': 'The session is read-only. Nothing started.',
@@ -122,7 +125,6 @@ export function createClient(react, CardTerminal) {
 
   const DOCK = 'conversation.input.dock';
   const ACTION = 'user_run';
-  const PRESET = 'collaborative-editor';
   const SANDBOX_EXECUTOR = 'bash-sandbox';
   const isExecutor = value => value === SANDBOX_EXECUTOR || value === 'bash';
   const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied', 'terminal-unavailable']);
@@ -373,7 +375,7 @@ export function createClient(react, CardTerminal) {
 
   function Dock({ useProjection, useSession, send, appendOutput, t }) {
     const view = useProjection('actionCards');
-    const executionAvailable = useProjection('agentPreset') === PRESET;
+    const executionAvailable = isRunCardPreset(useProjection('agentPreset'));
     const agentBusy = useSession(session => session.running) ?? false;
     const decisions = view?.decisions ?? {};
     const all = Object.values(view?.proposals ?? {}).filter(p => p.action === ACTION && hasRunDetails(p));

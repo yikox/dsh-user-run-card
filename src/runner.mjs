@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { isDraft, isExecutor, prepareRunPolicy, SANDBOX_EXECUTOR } from './bash.mjs';
 import { runReviewedTerminal, terminalInput } from './pty.mjs';
+import { EDITOR_PRESET, ORCHESTRATION_PRESET, isRunCardPreset } from './run-presets.mjs';
 
 export const ACTION = 'user_run';
-const PRESET = 'collaborative-editor';
 const SKILL = 'user-run-card';
 const FINISHED = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied', 'terminal-unavailable']);
 const INVALIDATED = new Set(['script-changed', 'outside-workspace', 'workspace-changed']);
@@ -36,8 +36,17 @@ export function createRunCard(ctx, details) {
   const isLiveRoot = agent => agent?.session && ctx.agents.get(agent.id) === agent
     && agent.session.header?.origin !== 'subagent';
   const readPolicy = agent => ctx.sandboxPolicy.resolve({ session: agent.session });
-  const inEditor = agent => ctx.agentPresets.composedPreset(agent.ctx) === PRESET;
-  const canUse = agent => !closing && Boolean(isLiveRoot(agent)) && inEditor(agent);
+  const presetOf = agent => ctx.agentPresets.composedPreset(agent.ctx);
+  const inEditor = agent => presetOf(agent) === EDITOR_PRESET;
+  const canUse = agent => !closing && Boolean(isLiveRoot(agent)) && isRunCardPreset(presetOf(agent));
+  const canQuery = agent => canUse(agent) && inEditor(agent);
+
+  function runPlanRefusal(agent) {
+    if (presetOf(agent) !== ORCHESTRATION_PRESET) return;
+    const mode = ctx.agentPresets.serviceFor(agent, 'planMode')?.get(agent);
+    if (!mode) return 'unavailable';
+    if (mode.active || mode.pending === true) return 'plan-mode-active';
+  }
   const viewOf = agent => ctx.actionCards.view(agent.session);
   const decisionOf = (agent, callId) => own(viewOf(agent).decisions, callId);
   const logFailure = error => ctx.logger.warn('user-run-card could not settle a run: %s', errorName(error));
@@ -52,7 +61,9 @@ export function createRunCard(ctx, details) {
   function startRefusal(agent, callId, previousAttempt) {
     if (closing) return refused('closing');
     if (!isLiveRoot(agent)) return refused('not-live-root');
-    if (!inEditor(agent)) return refused('wrong-preset');
+    if (!isRunCardPreset(presetOf(agent))) return refused('wrong-preset');
+    const planRefusal = runPlanRefusal(agent);
+    if (planRefusal) return refused(planRefusal);
     const decision = decisionOf(agent, callId);
     if (previousAttempt === undefined) {
       if (decision !== undefined) return settled(decision);
@@ -138,7 +149,7 @@ export function createRunCard(ctx, details) {
     }
     const abort = new AbortController();
     const current = () => {
-      if (closing || !isLiveRoot(agent) || !inEditor(agent)) return false;
+      if (!canUse(agent)) return false;
       const policyNow = readPolicy(agent);
       return policyNow.mode === reviewed.mode && policyNow.workspaceRoot === reviewed.workspaceRoot;
     };
@@ -208,7 +219,7 @@ export function createRunCard(ctx, details) {
     const input = terminalInput(payload);
     if (!input) return refused('invalid-run');
     if (closing || !isLiveRoot(agent)) return refused('not-live-root');
-    if (!inEditor(agent) || agent.status !== 'idle') return refused('terminal-input-unavailable');
+    if (!canUse(agent) || agent.status !== 'idle') return refused('terminal-input-unavailable');
     const decision = decisionOf(agent, callId);
     if (!decision || attemptOf(decision) !== payload.attempt) return refused('stale-attempt');
     const run = active.get(runKey(agent, callId));
@@ -264,12 +275,14 @@ export function createRunCard(ctx, details) {
   return {
     kind,
     canUse,
+    canQuery,
     manage,
     guard(exec) {
       const { agent, name, arguments: args } = exec;
       if (agent === undefined) return undefined;
       if (name === 'propose_action' && args?.action === ACTION) {
-        if (!isLiveRoot(agent) || !inEditor(agent)) return 'The run card is available only in the collaborative editor preset.';
+        if (!canUse(agent)) return 'Only live root conversations in Collaborative editor or Orchestration mode can offer run cards.';
+        if (runPlanRefusal(agent)) return 'Run cards require Orchestration mode to be outside /plan.';
         const revises = args.details?.revises;
         if (revises !== undefined) {
           const { proposals, decisions } = viewOf(agent);

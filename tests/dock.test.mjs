@@ -5,7 +5,7 @@ import { createClient } from '../client.js';
 import { ACTION } from '../src/runner.mjs';
 import { createCardTerminal } from '../web/terminal.mjs';
 
-async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } }), executionAvailable = true) {
+async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } }), preset = 'collaborative-editor') {
   let hook = 0;
   const entries = new Map();
   const values = [], calls = [], effects = [], appended = [];
@@ -65,7 +65,7 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
     hook = 0;
     effects.length = 0;
     return walk(dock({ ...bound, useProjection: key => {
-      if (key === 'agentPreset') return executionAvailable ? 'collaborative-editor' : 'standard';
+      if (key === 'agentPreset') return preset;
       assert.equal(key, 'actionCards');
       return next;
     }, t: key => key, useSession: select => select({ running: busy }) }));
@@ -309,8 +309,19 @@ test('a terminal startup failure shows the status and no fabricated output', asy
   assert.equal(terminal(nodes).props.enabled, false);
 });
 
-test('outside the collaborative editor the card displays without execution controls', async () => {
-  const f = await dockFixture(undefined, false);
+test('Orchestration shows the same reviewed run control and reports a plan-mode refusal', async () => {
+  const f = await dockFixture(() => ({ ok: true, value: { status: 'refused', reason: 'plan-mode-active' } }), 'orchestration');
+  const rows = f.render();
+  assert.equal(assertRunOptions(rows, 'run').props.value, 'bash-sandbox');
+  assert.deepEqual(f.calls, []);
+  by(rows, 'aria-label', 'run').props.onClick({ nativeEvent: { isTrusted: true } });
+  await new Promise(setImmediate);
+  assert.deepEqual(f.calls, [['session', 'card-1', 'run', { sendResult: true }]]);
+  assert.equal(by(f.render(), 'role', 'status').children[0], 'plan-mode-active');
+});
+
+test('outside the allowed presets the card displays without execution controls', async () => {
+  const f = await dockFixture(undefined, 'standard');
   const expanded = f.render();
   assert.equal(by(expanded, 'role', 'status').children[0], 'previewOnly');
   assert.equal(by(expanded, 'aria-label', 'run'), undefined);
