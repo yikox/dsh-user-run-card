@@ -1,5 +1,5 @@
 import { registerCompareCard } from './web/compare-card.mjs';
-import { isRunCardPreset } from './src/run-presets.mjs';
+import { ORCHESTRATION_PRESET, isRunCardPreset } from './src/run-presets.mjs';
 
 export function createClient(react, CardTerminal) {
   const { createElement: h, useCallback, useEffect, useId, useRef, useState } = react;
@@ -267,7 +267,7 @@ export function createClient(react, CardTerminal) {
       errorCode: waiting?.errorCode, data, submit, control };
   }
 
-  function RowAction({ run, agentBusy, noticeId, t }) {
+  function RowAction({ run, agentBusy, planBlocked, noticeId, t }) {
     const icon = (label, hint, disabled, onClick, image, describedBy) => h('button', {
       key: label, type: 'button', className: 'dsh-run-icon', disabled, 'aria-label': t(label),
       'aria-describedby': describedBy, title: t(hint), onClick,
@@ -275,7 +275,8 @@ export function createClient(react, CardTerminal) {
     if (run.spinning) return [spinner(), run.canStop
       ? icon('stop', 'stop', run.auxiliary === 'stopping', event => void run.control('stop', event), stopIcon()) : null];
     const runLabel = run.pending ? 'run' : 'rerun';
-    return [run.showRun ? icon(runLabel, agentBusy ? 'busy' : runLabel, !run.canRun,
+    const hint = planBlocked ? 'plan-mode-active' : agentBusy ? 'busy' : runLabel;
+    return [run.showRun ? icon(runLabel, hint, !run.canRun,
       event => void run.submit('run', event), run.pending ? playIcon() : rerunIcon(), noticeId) : null,
     run.canRemove ? icon('remove', 'removeHint', run.auxiliary === 'removing',
       event => void run.control('remove', event), removeIcon()) : null];
@@ -325,12 +326,12 @@ export function createClient(react, CardTerminal) {
     ] : null);
   }
 
-  function RunRow({ proposal, decision, revisedFrom, agentBusy, send, appendOutput, t, primary = false, executionAvailable = false }) {
+  function RunRow({ proposal, decision, revisedFrom, agentBusy, planBlocked, send, appendOutput, t, primary = false, executionAvailable = false }) {
     const controls = useId();
     const noticeId = controls + '-send-result';
     const cardRef = useRef(null);
     const [panes, setPanes] = useState(null);
-    const run = useRunActions({ proposal, decision, agentBusy, send, executionAvailable });
+    const run = useRunActions({ proposal, decision, agentBusy: agentBusy || planBlocked, send, executionAvailable });
     const viewAttempt = run.spinning && !isActive(run.phase) ? run.attempt + 1 : run.attempt;
     const choices = panes?.attempt === viewAttempt ? panes : undefined;
     const expanded = run.phase !== 'removed' && (choices?.expanded ?? (run.spinning || (primary && (run.pending || run.final))));
@@ -359,8 +360,10 @@ export function createClient(react, CardTerminal) {
           run.attempt > 1 ? h('span', { className: 'dsh-run-tag', title: t('attempt') }, '#' + run.attempt) : null,
           h('span', { className: 'dsh-run-phase', role: 'status' }, t(run.status)),
           h('span', { className: 'dsh-run-chevron' }, chevronIcon(expanded))),
-        h(RowAction, { run, agentBusy, noticeId, t })),
+        h(RowAction, { run, agentBusy, planBlocked, noticeId, t })),
       h(RunOptions, { run, noticeId, t }),
+      planBlocked && run.showRun && run.status !== 'plan-mode-active'
+        ? h('div', { className: 'dsh-run-notice', role: 'status' }, t('plan-mode-active')) : null,
       h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, viewAttempt, codeOpen,
         setCodeOpen: value => setPane('code', value),
         agentBusy, send, appendOutput, t }));
@@ -375,7 +378,10 @@ export function createClient(react, CardTerminal) {
 
   function Dock({ useProjection, useSession, send, appendOutput, t }) {
     const view = useProjection('actionCards');
-    const executionAvailable = isRunCardPreset(useProjection('agentPreset'));
+    const preset = useProjection('agentPreset');
+    const plan = useProjection('plan');
+    const executionAvailable = isRunCardPreset(preset);
+    const planBlocked = preset === ORCHESTRATION_PRESET && Boolean(plan?.active || plan?.pending);
     const agentBusy = useSession(session => session.running) ?? false;
     const decisions = view?.decisions ?? {};
     const all = Object.values(view?.proposals ?? {}).filter(p => p.action === ACTION && hasRunDetails(p));
@@ -386,7 +392,7 @@ export function createClient(react, CardTerminal) {
     if (!primary) return all.length ? h('style', null, STYLE) : null;
     const history = proposals.filter(p => p !== primary);
     const row = proposal => h(RunRow, { key: proposal.callId, proposal, decision: decisions[proposal.callId], agentBusy,
-      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, primary: proposal === primary, executionAvailable });
+      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, primary: proposal === primary, executionAvailable, planBlocked });
     return h('section', { 'data-user-run-dock': '', 'aria-label': t('panel') },
       h('style', null, STYLE), row(primary), history.length ? h(RunHistory, { history, row, t }) : null);
   }

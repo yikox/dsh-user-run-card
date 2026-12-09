@@ -10,7 +10,7 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
   const entries = new Map();
   const values = [], calls = [], effects = [], appended = [];
   const binding = { sessionId: 'session' };
-  let currentBinding = binding, draft = 'existing draft', draftResult = 'applied', messages;
+  let currentBinding = binding, draft = 'existing draft', draftResult = 'applied', messages, plan;
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
   const react = {
     createElement: h, useId: () => 'script-panel', useCallback: fn => fn,
@@ -66,12 +66,14 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
     effects.length = 0;
     return walk(dock({ ...bound, useProjection: key => {
       if (key === 'agentPreset') return preset;
+      if (key === 'plan') return plan;
       assert.equal(key, 'actionCards');
       return next;
     }, t: key => key, useSession: select => select({ running: busy }) }));
   };
   return { descriptor, calls, render, proposal, view, effects, appended, cardTerminal, messages, getDraft: () => draft,
-    lockDraft: () => { draftResult = 'blocked'; }, replaceBinding: () => { currentBinding = { sessionId: 'session' }; } };
+    setPlan: value => { plan = value; }, lockDraft: () => { draftResult = 'blocked'; },
+    replaceBinding: () => { currentBinding = { sessionId: 'session' }; } };
 }
 const by = (nodes, attr, value) => nodes.find(node => node.props[attr] === value);
 const terminal = nodes => nodes.find(node => node.type === 'card-terminal');
@@ -311,6 +313,19 @@ test('a terminal startup failure shows the status and no fabricated output', asy
 
 test('Orchestration shows the same reviewed run control and reports a plan-mode refusal', async () => {
   const f = await dockFixture(() => ({ ok: true, value: { status: 'refused', reason: 'plan-mode-active' } }), 'orchestration');
+  for (const mode of [{ active: true }, { active: false, pending: true }]) {
+    f.setPlan(mode);
+    const blocked = f.render();
+    const run = by(blocked, 'aria-label', 'run');
+    assert.equal(run.props.disabled, true);
+    run.props.onClick({ nativeEvent: { isTrusted: true } });
+    assert.ok(blocked.some(node => node.props.role === 'status' && node.children.includes('plan-mode-active')));
+    assert.equal(by(blocked, 'aria-label', 'command').children[0], f.proposal.details.command);
+  }
+  f.view.decisions[f.proposal.callId] = { phase: 'failed', data: { exitCode: 1 } };
+  assert.equal(by(f.render(), 'aria-label', 'rerun').props.disabled, true);
+  delete f.view.decisions[f.proposal.callId];
+  f.setPlan({ active: false, pending: false });
   const rows = f.render();
   assert.equal(assertRunOptions(rows, 'run').props.value, 'bash-sandbox');
   assert.deepEqual(f.calls, []);
