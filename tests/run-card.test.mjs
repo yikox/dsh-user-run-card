@@ -6,7 +6,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
-import { isDraft } from '../src/bash.mjs';
+import { isDraft } from '../src/run-details.mjs';
 import { createRunCard, ACTION } from '../src/runner.mjs';
 import { apply } from '../src/host.mjs';
 
@@ -41,15 +41,18 @@ async function fixture(t, run = (_spec, output) => { output.write('hello\r\n'); 
     return { output, done, async write() {}, async resize() {}, async terminate() {} };
   } };
   agent.ctx.get = key => ({ sandbox, subprocess }[key]);
+  const listeners = new Map();
   const ctx = {
+    get() {}, on: (name, handler) => listeners.set(name, handler),
     agents: { get: id => id === agent.id ? agent : undefined },
     agentPresets: { composedPreset: () => preset },
+    workingDirectory: { host: () => undefined },
     sandboxPolicy: { resolve: () => policy },
     actionCards: {
       view(session) { assert.equal(session, agent.session); return { decisions, proposals }; },
       record(sessionAgent, decision) {
         assert.equal(sessionAgent, agent);
-        decisions[decision.callId] = decision;
+        decisions[decision.cardId] = decision;
         order.push(decision.phase);
         if (decision.data.terminalReady && decision.phase === 'running') readyFor(decision.data.attempt).resolve();
       },
@@ -57,12 +60,12 @@ async function fixture(t, run = (_spec, output) => { output.write('hello\r\n'); 
     logger: { warn() {} },
   };
   const runner = createRunCard(ctx, { safeParse: value => ({ success: isDraft(value), data: value }) });
-  const proposal = { action: ACTION, callId: 'card-1', title: 'Review command', details: { workdir: root, command: 'printf hello\n' } };
+  const proposal = { action: ACTION, cardId: 'card-1', turn: 1, title: 'Review command', details: { workdir: root, command: 'printf hello\n' } };
   // The run button always acknowledges the notice; other actions do not.
   const click = (p = proposal, verb = 'run', payload) => runner.kind.act(agent, p, verb,
     verb === 'run' ? { sendResult: true, ...payload } : payload);
-  proposals[proposal.callId] = proposal;
-  return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click, sandbox, subprocess, confinements, followups,
+  proposals[proposal.cardId] = proposal;
+  return { runner, root, agent, proposal, decisions, specs, order, ctx, policy, click, sandbox, subprocess, confinements, followups, listeners,
     whenReady: (attempt = 1) => readyFor(attempt).promise, setPreset: value => { preset = value; } };
 }
 
@@ -72,13 +75,12 @@ async function queryFixture(t) {
   await mkdir(nested);
   const session = f.agent.session;
   const signal = new AbortController().signal;
-  const registrations = new Map();
+  let registry;
   f.ctx.effect = effect => effect();
-  f.ctx.on = () => {};
   f.ctx.agents.list = () => [f.agent];
   f.ctx.actionCards.register = () => {};
-  f.ctx.tools = { guard() {}, register: (tool, options) => registrations.set(tool.name, { tool, options }) };
-  f.ctx.workingDirectory = { get: target => { assert.equal(target, session); return nested; } };
+  f.ctx.tools = { guard() {}, include(source) { registry = source; } };
+  f.ctx.workingDirectory.get = target => { assert.equal(target, session); return nested; };
   f.ctx.fs = {
     async resolve(path, { cwd = f.root, signal } = {}) {
       signal.throwIfAborted();
@@ -109,7 +111,7 @@ async function queryFixture(t) {
     },
   };
   apply(f.ctx);
-  const { tool, options } = registrations.get('bash_query');
+  const tool = registry.get('bash_query', f.agent);
   // Harness rejects unsupported JSON Schema keywords at plugin load time.
   assert.deepEqual(tool.parameters.properties.command, {
     type: 'string', description: 'One read-only query: pwd, ls [-a] [directory], or cat <file>. Quote a path containing spaces.',
@@ -120,7 +122,9 @@ async function queryFixture(t) {
       truncated: { type: 'boolean' }, reason: { type: 'string' },
     },
   });
-  return { ...f, nested, query: (command, exec = {}) => tool.execute({ command }, { agent: f.agent, signal, ...exec }), advertised: agent => options.when({ agent }) };
+  return { ...f, nested, registry,
+    query: (command, exec = {}) => tool.execute({ command }, { agent: f.agent, signal, ...exec }),
+    advertised: agent => registry.get('bash_query', agent) === tool };
 }
 
 test('the editor can query its working directory, list entries and read quoted text without a shell or card', async t => {
@@ -203,7 +207,8 @@ test('a card launches only the reviewed command and sends its successful result 
   assert.match(terminalFrame.screen, /hello/u);
   assert.deepEqual(receipt, { attempt: 1, executor: 'bash-sandbox', exitCode: 0, signal: null,
     stdout: 'hello', stderr: '', truncated: false });
-  assert.deepEqual(f.followups.map(resultOf), [{ callId: f.proposal.callId, title: f.proposal.title,
+  assert.equal(f.followups[0].source.kind, 'user-run-card');
+  assert.deepEqual(f.followups.map(resultOf), [{ cardId: f.proposal.cardId, title: f.proposal.title,
     attempt: 1, executor: 'bash-sandbox', phase: 'succeeded', exitCode: 0, signal: null, truncated: false, terminal: 'hello' }]);
 });
 
@@ -233,9 +238,9 @@ test('file cards compare the exact UTF-8 script and do not execute a changed or 
   await writeFile(scriptPath, command);
   const linked = join(f.root, 'linked.sh');
   await symlink(scriptPath, linked);
-  assert.equal((await f.click({ ...p, callId: 'link', details: { ...p.details, scriptPath: linked } })).decision.phase, 'script-changed');
+  assert.equal((await f.click({ ...p, cardId: 'link', details: { ...p.details, scriptPath: linked } })).decision.phase, 'script-changed');
   assert.equal((await f.click(p)).decision.phase, 'script-changed');
-  assert.equal((await f.click({ ...p, callId: 'fresh' })).status, 'accepted');
+  assert.equal((await f.click({ ...p, cardId: 'fresh' })).status, 'accepted');
   await f.runner.waitForRuns();
   assert.equal(f.specs.length, 1);
   assert.equal(f.specs[0].argv.at(-1), command);
@@ -252,7 +257,7 @@ test('an ordinary Bash choice never widens session permissions, and both executo
   const p = { ...f.proposal, details: { ...f.proposal.details, workdir: '/' } };
   assert.equal((await f.click(p)).decision.phase, 'outside-workspace');
   f.policy.mode = 'danger-full-access';
-  assert.equal((await f.click({ ...p, callId: 'outside' }, 'run', bash)).decision.phase, 'outside-workspace');
+  assert.equal((await f.click({ ...p, cardId: 'outside' }, 'run', bash)).decision.phase, 'outside-workspace');
   assert.equal(f.specs.length, 0);
 });
 
@@ -281,20 +286,34 @@ test('a non-zero exit sends only bounded terminal text and never retries', async
   assert.doesNotMatch(data.stdout, /^[\udc00-\udfff]/u);
   assert.equal(data.truncated, true);
   assert.ok(Buffer.byteLength(data.terminalFrame.screen) <= 32768);
-  assert.deepEqual(f.followups.map(resultOf), [{ callId: f.proposal.callId, title: f.proposal.title,
+  assert.deepEqual(f.followups.map(resultOf), [{ cardId: f.proposal.cardId, title: f.proposal.title,
     attempt: 1, executor: 'bash-sandbox', phase: 'failed', exitCode: 7, signal: null, truncated: true, terminal: data.stdout }]);
   assert.equal((await f.click()).status, 'settled');
   assert.equal(f.specs.length, 1);
 });
 
-test('other presets cannot propose or start a card, and the editor cannot run or click it through model tools', async t => {
-  const f = await fixture(t);
-  const proposal = { agent: f.agent, name: 'propose_action', arguments: { action: ACTION, details: f.proposal.details } };
-  assert.equal(f.runner.guard(proposal), undefined);
-  assert.match(f.runner.guard({ agent: f.agent, name: 'cua' }), /cannot/u);
-  assert.match(f.runner.guard({ agent: f.agent, name: 'bash' }), /cannot/u);
+test('only eligible roots receive card tools; the editor cannot execute model tools for the user', async t => {
+  const f = await queryFixture(t);
+  const names = agent => f.registry.getAll(agent).map(tool => tool.name);
+  assert.deepEqual(names(), ['manage_run_cards', 'bash_query']);
+  assert.deepEqual(names(f.agent), names());
+  assert.deepEqual(names({ ...f.agent }), []);
+  for (const name of ['bash', 'cua', 'cua_run_code', 'session_send_message']) {
+    assert.match(f.runner.guard({ agent: f.agent, name }), /cannot/u);
+  }
+  const definition = { name: 'remote_bash', origin: { name: 'bash' } };
+  assert.match(f.runner.guard({ agent: f.agent, name: definition.name, definition }), /cannot/u);
+  f.ctx.workingDirectory.host = () => ({ id: 'remote', cwd: f.root });
+  assert.deepEqual(names(f.agent), ['manage_run_cards']);
+  assert.equal((await f.query('pwd')).status, 'refused');
+  assert.equal((await f.click()).reason, 'local-only');
+  f.ctx.workingDirectory.host = () => undefined;
+  f.setPreset('orchestration');
+  assert.equal(f.runner.guard({ agent: f.agent, name: definition.name, definition }), undefined);
+  assert.deepEqual(names(f.agent), ['manage_run_cards']);
   f.setPreset('standard');
-  assert.match(f.runner.guard(proposal), /Collaborative editor or Orchestration mode/u);
+  assert.deepEqual(names(f.agent), []);
+  assert.equal(f.registry.get('manage_run_cards', f.agent), undefined);
   f.ctx.sandboxPolicy.resolve = () => assert.fail('should not resolve sandbox for other presets');
   assert.equal((await f.click()).reason, 'wrong-preset');
   assert.deepEqual(f.specs, []);
@@ -310,15 +329,12 @@ test('Orchestration uses a human-reviewed run and returns the result to the lead
     assert.equal(key, 'planMode');
     return state && { get: () => state };
   };
-  const proposal = { agent: f.agent, name: 'propose_action', arguments: { action: ACTION } };
-  assert.equal(f.runner.guard(proposal), undefined);
   assert.equal(f.runner.canUse(f.agent), true);
   assert.equal(f.runner.canQuery(f.agent), false);
   assert.deepEqual(f.specs, []);
   assert.equal((await f.runner.kind.act(f.agent, f.proposal, 'run', {})).reason, 'invalid-run');
   for (const plan of [{ active: true }, { active: false, pending: true }]) {
     state = plan;
-    assert.match(f.runner.guard(proposal), /outside \/plan/u);
     assert.equal((await f.click()).reason, 'plan-mode-active');
   }
   state = undefined;
@@ -368,23 +384,24 @@ test('a new turn or preset switch during file checks prevents an old request fro
 test('a revision refers to a finished card in the same conversation and never edits its command', async t => {
   const f = await fixture(t, () => ({ exitCode: 2 }));
   const original = f.proposal;
-  const exec = { agent: f.agent, name: 'propose_action', arguments: { action: ACTION,
-    details: { ...original.details, command: 'printf fixed', revises: original.callId } } };
-  assert.match(f.runner.guard(exec), /finished run card/u);
+  const revised = { ...original, cardId: 'card-2', turn: 2,
+    details: { ...original.details, command: 'printf fixed', revises: original.cardId } };
+  assert.equal((await f.click(revised)).reason, 'invalid-revision');
+  const executorOnly = { ...revised, details: { ...original.details, revises: original.cardId, executor: 'bash' } };
+  assert.equal((await f.click(executorOnly, 'run', { executor: 'bash' })).reason, 'full-access-required');
   await f.click();
   await f.runner.waitForRuns();
-  const first = f.decisions[original.callId];
-  assert.match(f.runner.guard({ ...exec, arguments: { ...exec.arguments, details: { ...exec.arguments.details, revises: 'other-session-id' } } }), /this conversation/u);
-  assert.equal(f.runner.guard(exec), undefined);
+  const first = f.decisions[original.cardId];
+  assert.equal((await f.click({ ...revised, turn: original.turn })).reason, 'invalid-revision');
+  assert.equal((await f.click({ ...revised, details: { ...revised.details, revises: 'other-session-id' } })).reason, 'invalid-revision');
   assert.equal(f.specs.length, 1);
-  assert.equal(f.decisions[original.callId], first);
-  const revised = { ...original, callId: 'card-2', details: exec.arguments.details };
+  assert.equal(f.decisions[original.cardId], first);
   assert.equal((await f.click(revised)).status, 'accepted');
   await f.runner.waitForRuns();
   assert.equal(f.specs.length, 2);
   assert.equal(f.specs[0].argv.at(-1), original.details.command);
   assert.equal(f.specs[1].argv.at(-1), 'printf fixed');
-  assert.equal(f.decisions[original.callId], first);
+  assert.equal(f.decisions[original.cardId], first);
 });
 
 test('deletion records a terminal tombstone without rerunning or affecting other requests', async t => {
@@ -399,7 +416,7 @@ test('deletion records a terminal tombstone without rerunning or affecting other
   finish(success);
   await f.runner.waitForRuns();
   const removed = await f.click(p, 'remove', { attempt: 1 });
-  assert.deepEqual(removed, { status: 'settled', decision: { callId: p.callId, action: ACTION, phase: 'removed', data: { attempt: 1 } } });
+  assert.deepEqual(removed, { status: 'settled', decision: { cardId: p.cardId, action: ACTION, phase: 'removed', data: { attempt: 1 } } });
   assert.deepEqual(await f.click(p, 'remove', { attempt: 1 }), removed);
   assert.deepEqual(await f.click(p, 'run'), removed);
   assert.equal(f.specs.length, 1);
@@ -411,24 +428,24 @@ test('cards retain bounded terminal snapshots without forwarding raw control seq
   const f = await ptyFixture(t);
   await f.click();
   await f.ready;
-  const { callId } = f.proposal;
+  const { cardId } = f.proposal;
   await f.feed('warning\r\nwarning\r\nprogress 2%\r\x1b[2Kprogress 50%');
   t.mock.timers.tick(400);
-  assert.equal(f.decisions[callId].data.liveOutput.stdout, 'warning\nwarning\nprogress 50%');
-  const unchanged = f.decisions[callId];
+  assert.equal(f.decisions[cardId].data.liveOutput.stdout, 'warning\nwarning\nprogress 50%');
+  const unchanged = f.decisions[cardId];
   t.mock.timers.tick(1200);
-  assert.equal(f.decisions[callId], unchanged);
+  assert.equal(f.decisions[cardId], unchanged);
   await f.feed('\rprogress 90%\x1b[K\r\n\x1b]52;c;bm8=\x07\x1b[32mcomplete\x1b[0m');
   t.mock.timers.tick(400);
-  const preview = f.decisions[callId].data.liveOutput;
+  const preview = f.decisions[cardId].data.liveOutput;
   assert.equal(preview.stdout, 'warning\nwarning\nprogress 90%\ncomplete');
   assert.match(preview.terminalFrame.screen, /\x1b\[[0-9;]*32mcomplete/u);
   assert.doesNotMatch(preview.terminalFrame.screen, /\x1b\]52/u);
   assert.deepEqual(f.runner.kind.statusFields, ['attempt', 'executor', 'exitCode', 'signal', 'truncated']);
   f.exit(0);
   await f.runner.waitForRuns();
-  assert.deepEqual(f.decisions[callId].data.terminalFrame, preview.terminalFrame);
-  assert.equal(f.decisions[callId].data.stdout, preview.stdout);
+  assert.deepEqual(f.decisions[cardId].data.terminalFrame, preview.terminalFrame);
+  assert.equal(f.decisions[cardId].data.stdout, preview.stdout);
   assert.equal(f.launch.length, 1);
 });
 
@@ -438,7 +455,7 @@ test('unloading stops live sampling and waits for the interrupted receipt', asyn
   const f = await fixture(t, (_spec, stream) => { stream.write('first line\r\n'); return ended.promise; });
   assert.equal((await f.click()).status, 'accepted');
   await f.whenReady();
-  const before = f.decisions[f.proposal.callId];
+  const before = f.decisions[f.proposal.cardId];
   const closing = f.runner.dispose();
   let drained = false;
   void closing.then(() => { drained = true; });
@@ -446,11 +463,11 @@ test('unloading stops live sampling and waits for the interrupted receipt', asyn
   t.mock.timers.tick(800);
   await tick();
   assert.equal(drained, false);
-  assert.equal(f.decisions[f.proposal.callId], before);
+  assert.equal(f.decisions[f.proposal.cardId], before);
   ended.resolve({ exitCode: null, signal: 'SIGTERM' });
   await closing;
-  assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
-  assert.equal(f.decisions[f.proposal.callId].data.stdout, 'first line');
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'interrupted');
+  assert.equal(f.decisions[f.proposal.cardId].data.stdout, 'first line');
   assert.equal(f.specs.length, 1);
 });
 
@@ -463,14 +480,14 @@ test('only a fresh click on the observed completed attempt can rerun; old Run an
   await f.whenReady();
   finish({ exitCode: 2 });
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[p.callId].data.attempt, 1);
+  assert.equal(f.decisions[p.cardId].data.attempt, 1);
   assert.equal((await f.click()).status, 'settled');
   const duplicate = await Promise.all([f.click(p, 'run', { attempt: 1 }), f.click(p, 'run', { attempt: 1 })]);
   assert.deepEqual(duplicate.map(r => r.status).sort(), ['accepted', 'settled']);
   await f.whenReady(2);
   assert.equal(f.specs.length, 2);
   assert.equal(f.specs[0].argv.at(-1), f.specs[1].argv.at(-1));
-  assert.equal(f.decisions[p.callId].data.attempt, 2);
+  assert.equal(f.decisions[p.cardId].data.attempt, 2);
   assert.equal((await f.click(p, 'stop', { attempt: 1 })).reason, 'stale-attempt');
   assert.equal((await f.click(p, 'remove', { attempt: 1 })).reason, 'stale-attempt');
   assert.equal(f.specs[1].signal.aborted, false);
@@ -492,7 +509,7 @@ test('rerun rechecks a reviewed file and will not start if its content changed',
   await f.runner.waitForRuns();
   await writeFile(scriptPath, 'printf changed');
   assert.equal((await f.click(p, 'run', { attempt: 1 })).decision.phase, 'script-changed');
-  assert.equal(f.decisions[p.callId].data.attempt, 2);
+  assert.equal(f.decisions[p.cardId].data.attempt, 2);
   assert.equal((await f.click(p, 'run', { attempt: 2 })).status, 'settled');
   assert.equal(f.specs.length, 1);
 });
@@ -507,15 +524,15 @@ test('a command can run past two minutes and only its current attempt can stop i
   t.mock.timers.tick(122000);
   await f.feed('still running past two minutes');
   t.mock.timers.tick(400);
-  assert.equal(f.decisions[p.callId].data.liveOutput.stdout, 'still running past two minutes');
+  assert.equal(f.decisions[p.cardId].data.liveOutput.stdout, 'still running past two minutes');
   assert.equal(f.launch[0].signal.aborted, false);
   assert.equal((await f.click(p, 'stop', { attempt: 2 })).reason, 'stale-attempt');
   f.policy.mode = 'read-only'; // writes must not gate stopping an existing process.
   assert.equal((await f.click(p, 'stop', { attempt: 1 })).decision.phase, 'stopping');
   await f.runner.waitForRuns();
   assert.equal(f.launch[0].signal.aborted, true);
-  assert.equal(f.decisions[p.callId].phase, 'interrupted');
-  assert.equal(f.decisions[p.callId].data.stdout, 'still running past two minutes');
+  assert.equal(f.decisions[p.cardId].phase, 'interrupted');
+  assert.equal(f.decisions[p.cardId].data.stdout, 'still running past two minutes');
   assert.equal(f.closes(), 1);
 });
 
@@ -530,7 +547,7 @@ test('stopping during asynchronous sandbox preparation aborts without launching 
   await checking.promise;
   assert.equal((await f.click(f.proposal, 'stop', { attempt: 1 })).decision.phase, 'stopping');
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'interrupted');
   assert.equal(f.specs.length, 0);
 });
 
@@ -596,7 +613,7 @@ test('a one-shot PTY accepts only this attempt’s input and drains the PTY afte
   assert.equal((await input({ data: 'y' })).reason, 'terminal-input-unavailable');
   f.agent.status = 'idle';
   const msg = { attempt: 1, id: randomUUID(), data: '中文 y' };
-  const oldDecision = f.decisions[p.callId];
+  const oldDecision = f.decisions[p.cardId];
   assert.equal((await input(msg)).decision.data.inputId, msg.id);
   assert.equal((await input(msg)).decision.data.inputId, msg.id);
   await input({ data: '\x1b[A' });
@@ -604,16 +621,16 @@ test('a one-shot PTY accepts only this attempt’s input and drains the PTY afte
   await input({ data: '\x03' });
   assert.equal((await input({ cols: 120, rows: 30 })).status, 'settled');
   assert.deepEqual(f.sizes, [[120, 30]]);
-  assert.equal(f.decisions[p.callId], oldDecision); // Keystrokes have no durable card event.
+  assert.equal(f.decisions[p.cardId], oldDecision); // Keystrokes have no durable card event.
   assert.deepEqual(f.inputs, ['中文 y', '\x1b[A', '\r', '\x03']);
   assert.deepEqual(f.followups, []);
   f.stdout.write(Buffer.from('Prompt 10%\r\x1b[2KPrompt 90%\r\n\x1b[32mDone\x1b[0m\r\n'));
   f.exit(7);
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[p.callId].phase, 'failed');
-  assert.equal(f.decisions[p.callId].data.exitCode, 7);
-  assert.equal(f.decisions[p.callId].data.stdout, 'Prompt 90%\nDone');
-  const { terminalFrame } = f.decisions[p.callId].data;
+  assert.equal(f.decisions[p.cardId].phase, 'failed');
+  assert.equal(f.decisions[p.cardId].data.exitCode, 7);
+  assert.equal(f.decisions[p.cardId].data.stdout, 'Prompt 90%\nDone');
+  const { terminalFrame } = f.decisions[p.cardId].data;
   assert.deepEqual([terminalFrame.cols, terminalFrame.rows], [120, 30]);
   assert.match(terminalFrame.screen, /Prompt 90%/u);
   assert.match(terminalFrame.screen, /\x1b\[[0-9;]*32mDone/u);
@@ -627,18 +644,37 @@ test('a one-shot PTY accepts only this attempt’s input and drains the PTY afte
   assert.equal(result.terminalFrame, undefined);
 });
 
-test('a retired interactive proposal cannot run, but its history can still be removed from the list', async t => {
-  const f = await fixture(t);
-  const p = f.proposal;
-  p.details.interactive = true;
-  assert.equal(isDraft(p.details), false);
-  assert.equal((await f.click()).reason, 'invalid-run');
-  f.decisions[p.callId] = { callId: p.callId, action: ACTION, phase: 'succeeded',
-    data: { attempt: 1, terminalMode: 'shell', exitCode: 0, stdout: 'previous output' } };
-  assert.equal((await f.click(p, 'run', { attempt: 1 })).reason, 'invalid-run');
-  assert.equal(f.decisions[p.callId].data.stdout, 'previous output');
-  assert.equal((await f.click(p, 'remove', { attempt: 1 })).decision.phase, 'removed');
+test('independent cards are listed and removed by cardId without affecting a pending sibling', async t => {
+  const f = await queryFixture(t);
+  const tool = f.registry.get('manage_run_cards', f.agent);
+  const exec = { agent: f.agent, signal: new AbortController().signal };
+  const { proposals } = f.ctx.actionCards.view(f.agent.session);
+  proposals.compare = { action: 'code_compare', cardId: 'compare', turn: 2 };
+  proposals.next = { ...f.proposal, cardId: 'next', turn: 3 };
+  const list = () => tool.execute({ action: 'list' }, exec);
+  assert.deepEqual((await list()).cards.map(card => card.cardId), ['next', 'card-1']);
+  const remove = { action: 'remove', cardId: 'next', attempt: 0 };
+  assert.equal((await tool.execute({ ...remove, attempt: 1 }, exec)).reason, 'stale-attempt');
+  assert.deepEqual(await tool.execute(remove, exec), { status: 'removed', cardId: 'next' });
+  assert.deepEqual((await list()).cards.map(card => card.cardId), ['card-1']);
+  assert.equal(f.decisions['card-1'], undefined);
   assert.deepEqual(f.specs, []);
+});
+
+test('archive admission accounts for independent PTYs and stops only the requested session', async t => {
+  const f = await ptyFixture(t);
+  const activity = f.listeners.get('workspace/session-activity');
+  const stop = f.listeners.get('workspace/session-stop');
+  const session = { sessionId: f.agent.session.id };
+  const next = async () => [{ kind: 'turn' }];
+  assert.equal((await f.click()).status, 'accepted');
+  await f.ready;
+  stop({ sessionId: 'another' });
+  assert.deepEqual(await activity(session, next), [{ kind: 'user-run-card', items: [{ id: f.proposal.cardId }] }, ...await next()]);
+  stop(session);
+  await f.runner.waitForRuns();
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'interrupted');
+  assert.deepEqual(await activity(session, next), await next());
   assert.deepEqual(f.followups, []);
 });
 
@@ -650,8 +686,9 @@ test('a result is not sent automatically after the original session is archived'
   await f.feed('finished output');
   f.exit(0);
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'succeeded');
-  assert.equal(f.decisions[f.proposal.callId].data.stdout, 'finished output');
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'succeeded');
+  assert.equal(f.decisions[f.proposal.cardId].data.stdout, 'finished output');
+  assert.equal((await f.click(f.proposal, 'run', { attempt: 1 })).reason, 'not-live-root');
   assert.deepEqual(f.followups, []);
 });
 
@@ -663,11 +700,30 @@ test('uncertain result delivery is recorded without retrying or discarding the t
   };
   assert.equal((await f.click()).status, 'accepted');
   await f.runner.waitForRuns();
-  const { phase, data } = f.decisions[f.proposal.callId];
+  const { phase, data } = f.decisions[f.proposal.cardId];
   assert.equal(phase, 'succeeded');
   assert.equal(data.autoSendUnconfirmed, true);
   assert.equal(data.stdout, 'hello');
   assert.equal(f.followups.length, 1);
+});
+
+test('switching to a remote host or entering plan mode revokes input on an existing terminal', async t => {
+  for (const change of ['host', 'plan']) {
+    const f = await ptyFixture(t);
+    f.setPreset('orchestration');
+    const plan = { active: false };
+    f.ctx.agentPresets.serviceFor = () => ({ get: () => plan });
+    assert.equal((await f.click()).status, 'accepted');
+    await f.ready;
+    if (change === 'host') f.ctx.workingDirectory.host = () => ({ id: 'remote', cwd: f.root });
+    else plan.pending = true;
+    const reply = await f.click(f.proposal, 'terminal-input', { attempt: 1, id: randomUUID(), data: 'late' });
+    assert.equal(reply.reason, 'terminal-input-unavailable');
+    await f.runner.waitForRuns();
+    assert.equal(f.decisions[f.proposal.cardId].phase, 'interrupted');
+    assert.deepEqual(f.inputs, []);
+    assert.deepEqual(f.followups, []);
+  }
 });
 
 test('changing session permissions ends a quiet command without sending output', async t => {
@@ -680,7 +736,7 @@ test('changing session permissions ends a quiet command without sending output',
   f.policy.mode = 'workspace-write';
   t.mock.timers.tick(400);
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'interrupted');
   assert.equal(f.closes(), 1);
   assert.deepEqual(f.followups, []);
   assert.equal((await f.click(f.proposal, 'terminal-input', { attempt: 1, id: randomUUID(), data: 'late' })).reason, 'terminal-input-unavailable');
@@ -691,15 +747,15 @@ test('an unavailable or invalid sandbox neither runs nor sends a result', async 
   f.sandbox.confine = async argv => ({ argv: ['/sandbox-runner', ...argv], enforcement: 'partial' });
   await f.click();
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'terminal-unavailable');
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'terminal-unavailable');
   f.sandbox.confine = async argv => ({ argv, enforcement: 'full' });
   await f.click(f.proposal, 'run', { attempt: 1 });
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'terminal-unavailable');
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'terminal-unavailable');
   f.sandbox.confine = async argv => { f.policy.mode = 'read-only'; return { argv: ['/sandbox-runner', ...argv], enforcement: 'full' }; };
   await f.click(f.proposal, 'run', { attempt: 2 });
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'workspace-changed');
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'workspace-changed');
   assert.deepEqual(f.launch, []);
   assert.deepEqual(f.followups, []);
 });
@@ -713,7 +769,7 @@ test('Stop terminates the PTY and revokes write access without sending a result'
   const late = await f.click(f.proposal, 'terminal-input', { attempt: 1, id: randomUUID(), data: 'late' });
   assert.equal(late.reason, 'terminal-input-unavailable');
   await f.runner.waitForRuns();
-  assert.equal(f.decisions[f.proposal.callId].phase, 'interrupted');
+  assert.equal(f.decisions[f.proposal.cardId].phase, 'interrupted');
   assert.equal(f.closes(), 1);
   assert.deepEqual(f.inputs, []);
   assert.deepEqual(f.followups, []);

@@ -6,13 +6,11 @@ const zh = {
   compare: '代码对比', review: '查看对比', close: '关闭', files: '{count} 个文件',
   fileList: '文件', before: '修改前', after: '修改后', note: '变更备注', noNote: '没有备注',
   missing: '此侧没有文件', empty: '此侧文件为空', noNewline: '末尾无换行', unchanged: '文本无变化',
-  invalid: '这张卡的对比内容不可用。',
 };
 const en = {
   compare: 'Code comparison', review: 'View comparison', close: 'Close', files: 'Files: {count}',
   fileList: 'Files', before: 'Before', after: 'After', note: 'Change note', noNote: 'No note',
   missing: 'No file on this side', empty: 'Empty file', noNewline: 'No trailing newline', unchanged: 'No text changes',
-  invalid: 'The comparison content is unavailable.',
 };
 
 function align(file) {
@@ -136,14 +134,15 @@ export function registerCompareCard(ctx, { createElement: h, useId, useLayoutEff
       h(FileNav, { files, selected: file.path, select, t }), h(FileComparison, { key: file.path, file, t }));
   }
 
-  function Body({ proposal, summary, t }) {
+  function Body({ proposal, summary, fallback, t }) {
     const parsed = useMemo(() => compareDetails.safeParse(proposal.details), [proposal.details]);
     const dialog = useRef(null), launcher = useRef(null);
     const [open, setOpen] = useState(false);
     const heading = useId();
+    if (!parsed.success) return fallback;
     // Historical cards are still viewable: opening the dialog is purely local, not a card action.
     return h('div', { className: 'dsh-compare-card' }, h('style', null, compareStyle), summary,
-      !parsed.success ? h('p', null, t('invalid')) : h('div', { className: 'dsh-compare-footer' },
+      h('div', { className: 'dsh-compare-footer' },
         h('span', null, t('files', { count: parsed.data.files.length })),
         h('button', { ref: launcher, type: 'button', 'aria-haspopup': 'dialog', onClick() {
           dialog.current.showModal();

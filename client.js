@@ -1,10 +1,11 @@
 import { registerCompareCard } from './web/compare-card.mjs';
+import { isDraft, isExecutor, SANDBOX_EXECUTOR } from './src/run-details.mjs';
 import { ORCHESTRATION_PRESET, isRunCardPreset } from './src/run-presets.mjs';
 
 export function createClient(react, CardTerminal) {
   const { createElement: h, useCallback, useEffect, useId, useRef, useState } = react;
   const zh = {
-    panel: '运行请求', pending: '待运行', busy: '等会话空闲后再运行', other: '其他运行请求', dismissed: '未运行', replaced: '已被新请求替换',
+    panel: '运行请求', pending: '待运行', busy: '等会话空闲后再运行', other: '其他运行请求', dismissed: '未运行',
     executor: '执行器', workdir: '目录', script: '脚本', command: '命令',
     'bash-sandbox': 'Bash（沙箱）', bash: 'Bash', lastExecutor: '上次执行器',
     bashHint: '无沙箱，仅在会话已开启「完全权限」时可运行。',
@@ -18,7 +19,8 @@ export function createClient(react, CardTerminal) {
     requestUnavailable: '运行请求暂不可用，未启动。', 'read-only': '当前会话为只读，未启动。',
     exitCode: '退出码', signal: '信号', truncated: '仅保留末尾输出。',
     sendResultNotice: '命令退出后，保留的终端输出（可能含输入回显）将发送给 AI。',
-    'legacy-run': '这张旧卡仅供审阅。要运行，请让 AI 重新出卡。',
+    'local-only': '运行卡仅支持本机工作区，请先切回本机。',
+    'invalid-revision': '原卡不可用或不符合修订条件，请重新准备运行卡。',
     autoSendUnconfirmed: '未能确认自动发送，请先查看会话，再按需手动发送。',
     cardRunning: '运行卡执行中', cardFinished: '运行卡已结束',
     inserted: '已填入', insertBlocked: '输入框暂不可用',
@@ -40,7 +42,7 @@ export function createClient(react, CardTerminal) {
     'invalid-run': '运行内容不合法，没有运行。', refused: '运行请求被拒绝。',
   };
   const en = {
-    panel: 'Run request', pending: 'Ready', busy: 'Wait for this conversation to be idle', other: 'Other run requests', dismissed: 'Not run', replaced: 'Replaced by another request',
+    panel: 'Run request', pending: 'Ready', busy: 'Wait for this conversation to be idle', other: 'Other run requests', dismissed: 'Not run',
     executor: 'Executor', workdir: 'Directory', script: 'Script', command: 'Command',
     'bash-sandbox': 'Bash (sandboxed)', bash: 'Bash', lastExecutor: 'Last executor',
     bashHint: 'No sandbox. Requires Full access for this session.',
@@ -54,7 +56,8 @@ export function createClient(react, CardTerminal) {
     requestUnavailable: 'The request is unavailable. Nothing started.', 'read-only': 'The session is read-only. Nothing started.',
     exitCode: 'Exit code', signal: 'Signal', truncated: 'Only the tail of the output is shown.',
     sendResultNotice: 'When the command exits, the retained terminal output (which may include echoed input) will be sent to AI.',
-    'legacy-run': 'This old card is for review only. Ask AI for a new card to run the command.',
+    'local-only': 'Run cards require a local workspace. Switch back to the local host first.',
+    'invalid-revision': 'The original card is unavailable or cannot be revised. Ask for a new run card.',
     autoSendUnconfirmed: 'Automatic delivery could not be confirmed. Check the conversation before sending manually.',
     cardRunning: 'Run card in progress', cardFinished: 'Run card finished',
     inserted: 'Added', insertBlocked: 'The input is unavailable',
@@ -76,7 +79,7 @@ export function createClient(react, CardTerminal) {
     'invalid-run': 'Invalid run details. Nothing ran.', refused: 'The run request was refused.',
   };
   const STYLE = `
-[data-action-card][data-action="user_run"] { display:none; }
+[data-action-card][data-action="user_run"]:is(:empty, :has([data-user-run-card])) { display:none; }
 [data-user-run-dock] {
   box-sizing:border-box; flex:none; margin:0 auto; overflow:hidden;
   --run-clearance:var(--dsh-composer-side-clearance,0px); --run-inset:var(--dsh-composer-dock-inset,0px);
@@ -125,8 +128,6 @@ export function createClient(react, CardTerminal) {
 
   const DOCK = 'conversation.input.dock';
   const ACTION = 'user_run';
-  const SANDBOX_EXECUTOR = 'bash-sandbox';
-  const isExecutor = value => value === SANDBOX_EXECUTOR || value === 'bash';
   const FINISHED_PHASES = new Set(['succeeded', 'failed', 'timed-out', 'interrupted', 'unavailable', 'sandbox-denied', 'terminal-unavailable']);
   const svg = (variant, ...children) => h('svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true, 'data-run-icon': variant }, ...children);
   const playIcon = () => svg('play', h('path', { d: 'M5 3.5 13 8 5 12.5Z', fill: 'currentColor' }));
@@ -140,7 +141,6 @@ export function createClient(react, CardTerminal) {
       h('path', { d: 'M8 2.5A5.5 5.5 0 0 1 13.5 8', fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round' }))));
   const unavailableReasons = new Set(['unknown', 'unavailable', 'not-live-root', 'closing']);
   const errorCodePattern = /^[a-z][a-z0-9-]{0,31}\/[a-z][a-z0-9-]{0,63}$/;
-  const hasRunDetails = proposal => typeof proposal.details?.command === 'string' && typeof proposal.details?.workdir === 'string';
 
   const INVALIDATED_PHASES = new Set(['script-changed', 'outside-workspace', 'workspace-changed']);
   const attemptOf = decision => !decision ? 0 : Number.isSafeInteger(decision.data?.attempt) && decision.data.attempt > 0 ? decision.data.attempt : 1;
@@ -156,7 +156,7 @@ export function createClient(react, CardTerminal) {
   }
 
   function useRunActions({ proposal, decision, agentBusy, send, executionAvailable }) {
-    const { callId, action } = proposal;
+    const { cardId, action } = proposal;
     const [submission, setSubmission] = useState(null);
     const [other, setOther] = useState(null);
     const [executorChoice, setExecutorChoice] = useState(null);
@@ -176,22 +176,21 @@ export function createClient(react, CardTerminal) {
     const final = rerunnable || INVALIDATED_PHASES.has(phase);
     const canUseCard = !spinning && !unconfirmed && waiting?.state !== 'requesting';
     const removing = other?.attempt === attempt && other.status === 'removing';
-    const legacy = proposal.details.interactive === true;
-    const showRun = executionAvailable && !legacy && !spinning && !unconfirmed && (pending || rerunnable);
+    const showRun = executionAvailable && !spinning && !unconfirmed && (pending || rerunnable);
     const canConfigure = showRun && canUseCard && !removing;
     const canRun = canConfigure && !agentBusy;
-    const suggested = isExecutor(proposal.details.executor) ? proposal.details.executor : SANDBOX_EXECUTOR;
+    const suggested = proposal.details.executor ?? SANDBOX_EXECUTOR;
     const executor = executorChoice?.attempt === attempt ? executorChoice.value : suggested;
     const canDismiss = canUseCard && pending;
     const canRemove = canUseCard && final;
     const canStop = phase === 'running';
     const auxiliary = other?.attempt === attempt && (other.verb === 'stop' ? canStop : canRemove) ? other.status : null;
     const visiblePhase = phase === 'stopping' ? 'stopping' : running ? 'running' : submitting ? 'submitting'
-      : unconfirmed ? 'unconfirmed' : phase ?? (executionAvailable && !legacy ? 'pending' : 'previewOnly');
+      : unconfirmed ? 'unconfirmed' : phase ?? (executionAvailable ? 'pending' : 'previewOnly');
     const status = auxiliary ?? (unconfirmed ? 'unknown' : waiting?.notice ?? visiblePhase);
     const data = spinning && !isActive(phase) ? {} : current?.data ?? {};
     const actualExecutor = spinning && !isActive(phase) ? waiting?.executor : data.executor;
-    const matches = receipt => receipt?.callId === callId && receipt.action === action;
+    const matches = receipt => receipt?.cardId === cardId && receipt.action === action;
 
     async function submit(verb, event) {
       if (!event.nativeEvent?.isTrusted || (verb === 'run' ? !canRun : !canDismiss)
@@ -211,7 +210,7 @@ export function createClient(react, CardTerminal) {
         setSubmission({ ...marker, state: 'unconfirmed', errorCode });
       };
       try {
-        const result = await send(callId, verb, payload);
+        const result = await send(cardId, verb, payload);
         if (submitGate.current !== marker) return;
         if (result?.status === 'refused') {
           const reason = result.reason;
@@ -238,7 +237,7 @@ export function createClient(react, CardTerminal) {
       otherGate.current = marker;
       setOther({ ...marker, status: verb === 'stop' ? 'stopping' : 'removing' });
       try {
-        const result = await send(callId, verb, { attempt });
+        const result = await send(cardId, verb, { attempt });
         if (otherGate.current !== marker) return;
         if (result?.status === 'settled' && matches(result.decision)
           && (verb === 'stop' ? result.decision.phase !== 'running' : result.decision.phase === 'removed')) {
@@ -262,12 +261,12 @@ export function createClient(react, CardTerminal) {
     }
 
     return { phase, pending, visiblePhase, status, spinning, unconfirmed, executionAvailable, canDismiss, canRun,
-      showRun, canConfigure, executor, actualExecutor, changeExecutor, legacy,
+      showRun, canConfigure, executor, actualExecutor, changeExecutor,
       canRemove, canStop, auxiliary, attempt, final,
       errorCode: waiting?.errorCode, data, submit, control };
   }
 
-  function RowAction({ run, agentBusy, planBlocked, noticeId, t }) {
+  function RowAction({ run, agentBusy, blockedReason, noticeId, t }) {
     const icon = (label, hint, disabled, onClick, image, describedBy) => h('button', {
       key: label, type: 'button', className: 'dsh-run-icon', disabled, 'aria-label': t(label),
       'aria-describedby': describedBy, title: t(hint), onClick,
@@ -275,7 +274,7 @@ export function createClient(react, CardTerminal) {
     if (run.spinning) return [spinner(), run.canStop
       ? icon('stop', 'stop', run.auxiliary === 'stopping', event => void run.control('stop', event), stopIcon()) : null];
     const runLabel = run.pending ? 'run' : 'rerun';
-    const hint = planBlocked ? 'plan-mode-active' : agentBusy ? 'busy' : runLabel;
+    const hint = blockedReason ?? (agentBusy ? 'busy' : runLabel);
     return [run.showRun ? icon(runLabel, hint, !run.canRun,
       event => void run.submit('run', event), run.pending ? playIcon() : rerunIcon(), noticeId) : null,
     run.canRemove ? icon('remove', 'removeHint', run.auxiliary === 'removing',
@@ -288,7 +287,6 @@ export function createClient(react, CardTerminal) {
         h('option', { value: SANDBOX_EXECUTOR }, t(SANDBOX_EXECUTOR)), h('option', { value: 'bash' }, t('bash'))))
         : h('span', null, t('executor'), ': ', t(run.actualExecutor ?? (run.final ? SANDBOX_EXECUTOR : run.executor))),
       run.showRun ? h('span', { id: noticeId, className: 'dsh-run-notice' }, t('sendResultNotice')) : null,
-      run.legacy ? h('span', { className: 'dsh-run-notice' }, t('legacy-run')) : null,
       run.showRun && run.executor === 'bash' ? h('small', { className: 'dsh-run-executor-hint' }, t('bashHint')) : null);
   }
 
@@ -311,7 +309,7 @@ export function createClient(react, CardTerminal) {
         h('summary', null, t('command')), codeOpen ? h('pre', { dir: 'ltr', 'aria-label': t('command') }, command) : null) : null,
       revisedFrom ? h('div', { key: 'revisedFrom' }, t('revisedFrom'), ': ', revisedFrom.title) : null,
       run.final && run.showRun ? h('div', { key: 'lastExecutor' }, t('lastExecutor'), ': ', t(run.actualExecutor ?? SANDBOX_EXECUTOR)) : null,
-      pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, run.legacy ? null : t(run.executionAvailable ? 'scope' : 'wrong-preset'),
+      pending && !unconfirmed ? h('div', { key: 'footer', className: 'dsh-run-foot' }, t(run.executionAvailable ? 'scope' : 'wrong-preset'),
         canDismiss ? h('button', { type: 'button', onClick: event => void run.submit('dismiss', event) }, t('cancel')) : null) : null,
       unconfirmed ? h('p', { key: 'unconfirmed' }, t('unknownHelp')) : null,
       unconfirmed && errorCode !== undefined ? h('p', { key: 'errorCode' }, t('errorCode'), ': ', h('code', null, errorCode)) : null,
@@ -319,19 +317,20 @@ export function createClient(react, CardTerminal) {
         ? h('div', { key: 'exit' }, t('exitCode'), ': ', String(data.exitCode)) : null,
       typeof data.signal === 'string' ? h('div', { key: 'signal' }, t('signal'), ': ', data.signal) : null,
       data.autoSendUnconfirmed === true ? h('p', { key: 'autoSendUnconfirmed', role: 'status' }, t('autoSendUnconfirmed')) : null,
-      run.spinning || run.final ? h(CardTerminal, { key: 'terminal-' + viewAttempt, callId: proposal.callId, attempt: viewAttempt,
+      run.spinning || run.final ? h(CardTerminal, { key: 'terminal-' + viewAttempt, cardId: proposal.cardId, attempt: viewAttempt,
         frame: output?.terminalFrame, text, truncated: output?.truncated === true, active: run.spinning,
-        enabled: run.executionAvailable && !run.legacy && !agentBusy && run.canStop && data.terminalReady === true && run.auxiliary !== 'stopping',
+        enabled: run.executionAvailable && !agentBusy && run.canStop && data.terminalReady === true && run.auxiliary !== 'stopping',
         send, appendOutput: run.final && !run.spinning ? appendOutput : undefined, t }) : null,
     ] : null);
   }
 
-  function RunRow({ proposal, decision, revisedFrom, agentBusy, planBlocked, send, appendOutput, t, primary = false, executionAvailable = false }) {
+  function RunRow({ proposal, decision, revisedFrom, agentBusy, blockedReason, send, appendOutput, t, primary = false, executionAvailable = false }) {
     const controls = useId();
     const noticeId = controls + '-send-result';
     const cardRef = useRef(null);
     const [panes, setPanes] = useState(null);
-    const run = useRunActions({ proposal, decision, agentBusy: agentBusy || planBlocked, send, executionAvailable });
+    const blocked = agentBusy || Boolean(blockedReason);
+    const run = useRunActions({ proposal, decision, agentBusy: blocked, send, executionAvailable });
     const viewAttempt = run.spinning && !isActive(run.phase) ? run.attempt + 1 : run.attempt;
     const choices = panes?.attempt === viewAttempt ? panes : undefined;
     const expanded = run.phase !== 'removed' && (choices?.expanded ?? (run.spinning || (primary && (run.pending || run.final))));
@@ -354,19 +353,20 @@ export function createClient(react, CardTerminal) {
     return h('section', { ref: cardRef, className: 'dsh-run-row', 'data-user-run-card': '', 'data-run-phase': run.visiblePhase, 'aria-busy': run.spinning },
       h('div', { className: 'dsh-run-head' },
         h('button', { type: 'button', className: 'dsh-run-toggle', 'aria-expanded': expanded, 'aria-controls': controls,
+          'aria-description': proposal.brief, title: [proposal.title, proposal.brief].join('\n'),
           onClick: () => setPane('expanded', !expanded) },
-          h('span', { className: 'dsh-run-title', title: proposal.title }, proposal.title),
+          h('span', { className: 'dsh-run-title' }, proposal.title),
           revisedFrom ? h('span', { className: 'dsh-run-tag' }, t('revision')) : null,
           run.attempt > 1 ? h('span', { className: 'dsh-run-tag', title: t('attempt') }, '#' + run.attempt) : null,
           h('span', { className: 'dsh-run-phase', role: 'status' }, t(run.status)),
           h('span', { className: 'dsh-run-chevron' }, chevronIcon(expanded))),
-        h(RowAction, { run, agentBusy, planBlocked, noticeId, t })),
+        h(RowAction, { run, agentBusy, blockedReason, noticeId, t })),
       h(RunOptions, { run, noticeId, t }),
-      planBlocked && run.showRun && run.status !== 'plan-mode-active'
-        ? h('div', { className: 'dsh-run-notice', role: 'status' }, t('plan-mode-active')) : null,
+      blockedReason && run.showRun && run.status !== blockedReason
+        ? h('div', { className: 'dsh-run-notice', role: 'status' }, t(blockedReason)) : null,
       h(RunDetails, { id: controls, expanded, proposal, revisedFrom, run, viewAttempt, codeOpen,
         setCodeOpen: value => setPane('code', value),
-        agentBusy, send, appendOutput, t }));
+        agentBusy: blocked, send, appendOutput, t }));
   }
 
   function RunHistory({ history, row, t }) {
@@ -380,19 +380,21 @@ export function createClient(react, CardTerminal) {
     const view = useProjection('actionCards');
     const preset = useProjection('agentPreset');
     const plan = useProjection('plan');
+    const host = useProjection('workingDirectoryHost');
     const executionAvailable = isRunCardPreset(preset);
-    const planBlocked = preset === ORCHESTRATION_PRESET && Boolean(plan?.active || plan?.pending);
+    const blockedReason = host ? 'local-only'
+      : preset === ORCHESTRATION_PRESET && (plan?.active || plan?.pending) ? 'plan-mode-active' : undefined;
     const agentBusy = useSession(session => session.running) ?? false;
     const decisions = view?.decisions ?? {};
-    const all = Object.values(view?.proposals ?? {}).filter(p => p.action === ACTION && hasRunDetails(p));
-    const byId = new Map(all.map(proposal => [proposal.callId, proposal]));
-    const proposals = all.filter(p => decisions[p.callId]?.phase !== 'removed')
-      .sort((a, b) => b.turn - a.turn || a.callId.localeCompare(b.callId));
-    const primary = proposals.find(p => isActive(decisions[p.callId]?.phase)) ?? proposals[0];
-    if (!primary) return all.length ? h('style', null, STYLE) : null;
+    const all = Object.values(view?.proposals ?? {}).filter(p => p.action === ACTION);
+    const byId = new Map(all.map(proposal => [proposal.cardId, proposal]));
+    const proposals = all.filter(p => decisions[p.cardId]?.phase !== 'removed' && isDraft(p.details))
+      .sort((a, b) => b.turn - a.turn || a.cardId.localeCompare(b.cardId));
+    const primary = proposals.find(p => isActive(decisions[p.cardId]?.phase)) ?? proposals[0];
+    if (!primary) return all.some(p => decisions[p.cardId]?.phase === 'removed') ? h('style', null, STYLE) : null;
     const history = proposals.filter(p => p !== primary);
-    const row = proposal => h(RunRow, { key: proposal.callId, proposal, decision: decisions[proposal.callId], agentBusy,
-      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, primary: proposal === primary, executionAvailable, planBlocked });
+    const row = proposal => h(RunRow, { key: proposal.cardId, proposal, decision: decisions[proposal.cardId], agentBusy,
+      revisedFrom: byId.get(proposal.details.revises), send, appendOutput, t, primary: proposal === primary, executionAvailable, blockedReason });
     return h('section', { 'data-user-run-dock': '', 'aria-label': t('panel') },
       h('style', null, STYLE), row(primary), history.length ? h(RunHistory, { history, row, t }) : null);
   }
@@ -418,9 +420,10 @@ export function createClient(react, CardTerminal) {
     return showLabel ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 4 } }, dot, label) : dot;
   }
 
-  function TailFallback({ proposal, decision, act, t }) {
-    if (decision?.phase === 'removed' || !hasRunDetails(proposal)) return null;
-    return h(RunRow, { key: proposal.callId, proposal, decision, agentBusy: false, send: (_id, verb, payload) => act(verb, payload), t });
+  function TailFallback({ proposal, decision, act, t, fallback }) {
+    if (decision?.phase === 'removed') return null;
+    if (!isDraft(proposal.details)) return fallback;
+    return h(RunRow, { key: proposal.cardId, proposal, decision, agentBusy: false, send: (_id, verb, payload) => act(verb, payload), t });
   }
   return {
     inject: ['locale', 'slots', 'actionCards', 'remote', 'remote.actionCards', 'conversation', 'sessions'],
@@ -437,12 +440,12 @@ export function createClient(react, CardTerminal) {
         inject(sessionId) {
           const binding = ctx.sessions.binding(sessionId);
           return {
-            async send(callId, verb, payload) {
+            async send(cardId, verb, payload) {
               // Runs and terminal input belong to the exact session binding that rendered the control.
               if ((verb === 'terminal-input' || verb === 'run')
                 && (!binding || ctx.sessions.binding(sessionId) !== binding)) return { status: 'refused', reason: 'stale-attempt' };
               // Typert expects the optional payload to occupy its own argument slot.
-              const result = await ctx.remote.actionCards.act(sessionId, callId, verb, payload);
+              const result = await ctx.remote.actionCards.act(sessionId, cardId, verb, payload);
               return result.ok ? result.value : { status: 'unconfirmed', errorCode: result.error?.code };
             },
             appendOutput(prompt) {

@@ -51,7 +51,7 @@ function splitInput(data, slots) {
   return chunks;
 }
 
-function openScreen(node, { Terminal, FitAddon }, callId, attempt, setNotice) {
+function openScreen(node, { Terminal, FitAddon }, cardId, attempt, setNotice) {
   const xterm = new Terminal({
     disableStdin: true, scrollback: 120, fontFamily: FONT, fontSize: 13, minimumContrastRatio: 4.5,
     theme: { background: BACKGROUND, foreground: FOREGROUND },
@@ -93,11 +93,11 @@ function openScreen(node, { Terminal, FitAddon }, callId, attempt, setNotice) {
       pending = true;
       if (input.cols !== undefined) lastSize = input;
       let result;
-      try { result = await transmit(callId, 'terminal-input', { attempt, id, ...input }); } catch {
+      try { result = await transmit(cardId, 'terminal-input', { attempt, id, ...input }); } catch {
         // The request may have reached the program even when its reply was lost.
       } finally { pending = false; }
       if (!live()) return;
-      if (result?.status === 'settled' && result.decision?.callId === callId && result.decision.data?.inputId === id) continue;
+      if (result?.status === 'settled' && result.decision?.cardId === cardId && result.decision.data?.inputId === id) continue;
       queue.length = 0;
       blocked = result?.status !== 'refused' || result.reason === INPUT_UNCONFIRMED;
       disarm();
@@ -218,7 +218,7 @@ export function createCardTerminal(React, { Terminal, FitAddon, terminalCss }) {
   const { createElement: h, useLayoutEffect, useRef, useState } = React;
   const css = terminalCss + '\n' + STYLE;
 
-  return function CardTerminal({ callId, attempt, frame, text, truncated, active, enabled, send, appendOutput, t }) {
+  return function CardTerminal({ cardId, attempt, frame, text, truncated, active, enabled, send, appendOutput, t }) {
     const host = useRef(null), screen = useRef(null);
     const [notice, setNotice] = useState(null);
     const [feedback, setFeedback] = useState(null);
@@ -229,19 +229,19 @@ export function createCardTerminal(React, { Terminal, FitAddon, terminalCss }) {
 
     useLayoutEffect(() => {
       if (!hasFrame) return;
-      const controller = openScreen(host.current, { Terminal, FitAddon }, callId, attempt, setNotice);
+      const controller = openScreen(host.current, { Terminal, FitAddon }, cardId, attempt, setNotice);
       screen.current = controller;
       return () => {
         screen.current = null;
         controller.dispose();
       };
-    }, [callId, attempt, hasFrame]);
-    useLayoutEffect(() => { screen.current?.setLabel(inputLabel); }, [callId, attempt, hasFrame, inputLabel]);
+    }, [cardId, attempt, hasFrame]);
+    useLayoutEffect(() => { screen.current?.setLabel(inputLabel); }, [cardId, attempt, hasFrame, inputLabel]);
     // Revoke writes before painting the next frame (xterm may invoke its write callback synchronously).
-    useLayoutEffect(() => { screen.current?.setSend(transmit); }, [callId, attempt, transmit]);
+    useLayoutEffect(() => { screen.current?.setSend(transmit); }, [cardId, attempt, transmit]);
     useLayoutEffect(() => {
       screen.current?.setFrame({ cols, rows, screen: snapshot });
-    }, [callId, attempt, hasFrame, cols, rows, snapshot]);
+    }, [cardId, attempt, hasFrame, cols, rows, snapshot]);
 
     function insert(event) {
       if (!event.nativeEvent?.isTrusted) return;

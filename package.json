@@ -4,8 +4,8 @@
   "description": "DeepSeek Harness 的运行请求卡与只读代码对比卡",
   "type": "module",
   "engines": {
-    "node": ">=22",
-    "dsh": "0.2.2-rc.5"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.1"
   },
   "exports": {
     ".": "./src/host.mjs",

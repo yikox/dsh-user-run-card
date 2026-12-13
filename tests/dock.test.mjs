@@ -7,10 +7,10 @@ import { createCardTerminal } from '../web/terminal.mjs';
 
 async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted' } }), preset = 'collaborative-editor') {
   let hook = 0;
-  const entries = new Map();
+  const entries = new Map(), bodies = new Map();
   const values = [], calls = [], effects = [], appended = [];
   const binding = { sessionId: 'session' };
-  let currentBinding = binding, draft = 'existing draft', draftResult = 'applied', messages, plan;
+  let currentBinding = binding, draft = 'existing draft', draftResult = 'applied', messages, plan, host;
   const h = (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat(Infinity) });
   const react = {
     createElement: h, useId: () => 'script-panel', useCallback: fn => fn,
@@ -25,7 +25,8 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
   const cardTerminal = props => h('card-terminal', props);
   const plugin = createClient(react, cardTerminal);
   const services = {
-    effect: fn => fn(), locale: { register(_name, translations) { messages = translations; } }, actionCards: { register() {} },
+    effect: fn => fn(), locale: { register(_name, translations) { messages = translations; } },
+    actionCards: { register({ action, Body }) { bodies.set(action, Body); } },
     sessions: { binding: id => id === 'session' ? currentBinding : undefined },
     conversation: { input: { requestDraftInitialization(target, options) {
       assert.equal(target, binding);
@@ -51,7 +52,7 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
       return Reflect.get(target, key, receiver);
     },
   }));
-  const proposal = { action: ACTION, title: 'Review command', turn: 1, callId: 'card-1', details: { command: 'printf hello\nprintf world\n', workdir: '/workspace' } };
+  const proposal = { action: ACTION, title: 'Review command', turn: 1, cardId: 'card-1', details: { command: 'printf hello\nprintf world\n', workdir: '/workspace' } };
   const view = { proposals: { 'card-1': proposal }, decisions: {} };
   const walk = node => {
     if (Array.isArray(node)) return node.flatMap(walk);
@@ -67,11 +68,13 @@ async function dockFixture(reply = () => ({ ok: true, value: { status: 'accepted
     return walk(dock({ ...bound, useProjection: key => {
       if (key === 'agentPreset') return preset;
       if (key === 'plan') return plan;
+      if (key === 'workingDirectoryHost') return host;
       assert.equal(key, 'actionCards');
       return next;
     }, t: key => key, useSession: select => select({ running: busy }) }));
   };
   return { descriptor, calls, render, proposal, view, effects, appended, cardTerminal, messages, getDraft: () => draft,
+    bodies, setHost: value => { host = value; },
     setPlan: value => { plan = value; }, lockDraft: () => { draftResult = 'blocked'; },
     replaceBinding: () => { currentBinding = { sessionId: 'session' }; } };
 }
@@ -110,6 +113,7 @@ function assertRunOptions(nodes, verb) {
 
 test('the dock keeps only the executor and the automatic delivery notice above a folded card', async () => {
   const f = await dockFixture();
+  f.proposal.brief = 'Writes a local test cache.';
   assert.equal(f.descriptor.name, 'conversation.input.dock');
   assert.equal(f.descriptor.order, 1);
   assert.deepEqual(f.render(false, undefined).filter(n => Object.hasOwn(n.props, 'data-user-run-dock')).length, 1);
@@ -117,6 +121,7 @@ test('the dock keeps only the executor and the automatic delivery notice above a
   const expanded = f.render();
   assert.ok(by(expanded, 'data-run-icon', 'play'));
   const toggle = by(expanded, 'aria-expanded', true);
+  assert.equal(toggle.props['aria-description'], f.proposal.brief);
   assert.equal(toggle.props['aria-controls'], 'script-panel');
   assert.deepEqual(expanded.filter(node => node.type === 'pre').map(node => node.children[0]), [f.proposal.details.command]);
   assert.equal(assertRunOptions(expanded, 'run').props.value, 'bash-sandbox');
@@ -155,7 +160,7 @@ test('only a trusted triangle click starts one request, showing a spinner while 
 
 test('an active run stays visible when a newer request is created', async () => {
   const f = await dockFixture();
-  f.view.proposals['card-2'] = { ...f.proposal, turn: 2, callId: 'card-2', title: 'New command' };
+  f.view.proposals['card-2'] = { ...f.proposal, turn: 2, cardId: 'card-2', title: 'New command' };
   f.view.decisions['card-1'] = { phase: 'running' };
   const rows = f.render();
   assert.ok(by(rows, 'data-run-icon', 'spinner'));
@@ -180,7 +185,7 @@ test('delete icon is shown only for finished runs and removed cards stay out of 
   f.view.decisions['card-1'] = { phase: 'removed' };
   assert.equal(by(f.render(), 'data-user-run-dock', ''), undefined);
   assert.equal(by(f.render(), 'aria-label', 'run'), undefined);
-  f.view.proposals['card-2'] = { ...f.proposal, callId: 'card-2', turn: 2 };
+  f.view.proposals['card-2'] = { ...f.proposal, cardId: 'card-2', turn: 2 };
   assert.ok(by(f.render(), 'data-user-run-dock', ''));
   assert.equal(f.render().some(node => node.type === 'summary' && node.children[0] === 'other'), false);
 });
@@ -242,7 +247,7 @@ test('an explicit refusal does not masquerade as a missing receipt', async () =>
 });
 
 test('a settled receipt renders its result before the observation catches up', async () => {
-  const f = await dockFixture((_session, callId) => ({ ok: true, value: { status: 'settled', decision: { callId, action: ACTION, phase: 'succeeded', data: { exitCode: 0 } } } }));
+  const f = await dockFixture((_session, cardId) => ({ ok: true, value: { status: 'settled', decision: { cardId, action: ACTION, phase: 'succeeded', data: { exitCode: 0 } } } }));
   by(f.render(), 'aria-label', 'run').props.onClick({ nativeEvent: { isTrusted: true } });
   await new Promise(setImmediate);
   assert.equal(by(f.render(), 'role', 'status').children[0], 'succeeded');
@@ -322,9 +327,9 @@ test('Orchestration shows the same reviewed run control and reports a plan-mode 
     assert.ok(blocked.some(node => node.props.role === 'status' && node.children.includes('plan-mode-active')));
     assert.equal(by(blocked, 'aria-label', 'command').children[0], f.proposal.details.command);
   }
-  f.view.decisions[f.proposal.callId] = { phase: 'failed', data: { exitCode: 1 } };
+  f.view.decisions[f.proposal.cardId] = { phase: 'failed', data: { exitCode: 1 } };
   assert.equal(by(f.render(), 'aria-label', 'rerun').props.disabled, true);
-  delete f.view.decisions[f.proposal.callId];
+  delete f.view.decisions[f.proposal.cardId];
   f.setPlan({ active: false, pending: false });
   const rows = f.render();
   assert.equal(assertRunOptions(rows, 'run').props.value, 'bash-sandbox');
@@ -382,8 +387,8 @@ test('a blocked draft or a stale session binding never replaces or submits text'
 test('rerun and stop use the projected attempt, keep the spinner through acknowledgements, and do not show stale output', async () => {
   const terminalFrame = frame('next');
   const liveData = { attempt: 2, terminalReady: true, liveOutput: { stdout: 'next', terminalFrame } };
-  const f = await dockFixture((_session, callId, verb) => ({ ok: true, value: verb === 'stop'
-    ? { status: 'settled', decision: { callId, action: ACTION, phase: 'stopping', data: liveData } }
+  const f = await dockFixture((_session, cardId, verb) => ({ ok: true, value: verb === 'stop'
+    ? { status: 'settled', decision: { cardId, action: ACTION, phase: 'stopping', data: liveData } }
     : { status: 'accepted' } }));
   f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 1, exitCode: 1, stdout: 'previous', terminalFrame: frame('previous') } };
   assert.equal(by(f.render(true), 'aria-label', 'rerun').props.disabled, true);
@@ -462,7 +467,7 @@ test('executor selections keep the delivery confirmation and reset on the next a
 test('a revision shows its original title and its own separate, unapproved command', async () => {
   const f = await dockFixture();
   f.view.decisions['card-1'] = { phase: 'failed', data: { attempt: 1, exitCode: 1, stdout: 'previous' } };
-  f.view.proposals['card-2'] = { ...f.proposal, title: 'Fixed command', callId: 'card-2', turn: 2,
+  f.view.proposals['card-2'] = { ...f.proposal, title: 'Fixed command', cardId: 'card-2', turn: 2,
     details: { ...f.proposal.details, command: 'printf fixed', revises: 'card-1' } };
   const nodes = f.render();
   assert.ok(nodes.some(node => node.children.includes('revision')));
@@ -474,8 +479,8 @@ test('a revision shows its original title and its own separate, unapproved comma
 });
 
 test('a normal card accepts input on the inline command PTY and keeps the final frame read-only', async () => {
-  const f = await dockFixture((_session, callId, verb, payload) => ({ ok: true, value: verb === 'terminal-input'
-    ? { status: 'settled', decision: { callId, phase: 'running', data: { inputId: payload.id } } }
+  const f = await dockFixture((_session, cardId, verb, payload) => ({ ok: true, value: verb === 'terminal-input'
+    ? { status: 'settled', decision: { cardId, phase: 'running', data: { inputId: payload.id } } }
     : { status: 'accepted' } }));
   const trusted = { nativeEvent: { isTrusted: true } };
   const pending = f.render();
@@ -495,14 +500,14 @@ test('a normal card accepts input on the inline command PTY and keeps the final 
   assert.equal(by(running, 'className', 'dsh-run-code'), undefined);
   assert.ok(by(running, 'aria-label', 'stop'));
   assert.equal(live.active, true);
-  assert.equal(live.callId, 'card-1');
+  assert.equal(live.cardId, 'card-1');
   assert.equal(Object.hasOwn(live, 'command'), false);
   assert.equal(live.attempt, 1);
   assert.equal(live.frame, liveFrame);
   assert.equal(live.enabled, true);
   assert.equal(live.appendOutput, undefined);
   const payload = { attempt: 1, id: randomUUID(), data: 'y\r' };
-  await live.send(live.callId, 'terminal-input', payload);
+  await live.send(live.cardId, 'terminal-input', payload);
 
   const finalFrame = frame('Continue? y\r\nDone');
   // Final projections revoke input even if readiness has not been cleared.
@@ -524,47 +529,35 @@ test('a normal card accepts input on the inline command PTY and keeps the final 
   assert.equal(result.appendOutput(result.text), true);
   assert.deepEqual(f.appended, ['Done']);
   f.replaceBinding();
-  const refused = await live.send(live.callId, 'terminal-input', { ...payload, id: randomUUID() });
+  const refused = await live.send(live.cardId, 'terminal-input', { ...payload, id: randomUUID() });
   assert.equal(refused.reason, 'stale-attempt');
   assert.deepEqual(f.calls, [['session', 'card-1', 'run', { sendResult: true }], ['session', 'card-1', 'terminal-input', payload]]);
 });
 
-test('a pending legacy card cannot run but is still reviewable and dismissible', async () => {
+test('malformed answer blocks are dismissible in the shared frame and never enter the run dock', async () => {
   const f = await dockFixture();
-  f.proposal.details.interactive = true;
-  const pending = f.render();
-  assert.equal(by(pending, 'role', 'status').children[0], 'previewOnly');
-  assert.equal(by(pending, 'aria-label', 'run'), undefined);
-  assert.equal(pending.some(node => node.type === 'select'), false);
-  assert.deepEqual(by(pending, 'className', 'dsh-run-notice').children, ['legacy-run']);
-  assert.equal(pending.some(node => node.children.includes('interactive')), false);
-  assert.equal(by(pending, 'aria-label', 'command').children[0], f.proposal.details.command);
+  const fallback = {};
+  for (const bad of [{ interactive: true }, { command: '' }, { executor: 'unknown' }, { workdir: 'relative' }, { scriptPath: {} }]) {
+    const proposal = { ...f.proposal, details: { ...f.proposal.details, ...bad } };
+    assert.equal(f.bodies.get(ACTION)({ proposal, fallback }), fallback);
+    assert.deepEqual(f.render(false, { proposals: { 'card-1': proposal } }), []);
+    const removed = f.render(false, { proposals: { 'card-1': proposal }, decisions: { 'card-1': { phase: 'removed' } } });
+    assert.deepEqual(removed.map(node => node.type), ['style']);
+  }
   assert.deepEqual(f.calls, []);
-
-  const dismiss = pending.find(node => node.type === 'button' && node.children[0] === 'cancel');
-  dismiss.props.onClick({ nativeEvent: { isTrusted: true } });
-  assert.deepEqual(f.calls, [['session', 'card-1', 'dismiss', undefined]]);
 });
 
-test('a finished legacy card cannot rerun but retains its read-only terminal and removal', async () => {
+test('a remote execution host disables local run controls until switching back', async () => {
   const f = await dockFixture();
-  f.proposal.details.interactive = true;
-  const terminalFrame = frame('Previously retained output');
-  f.view.decisions['card-1'] = { phase: 'succeeded', data: { attempt: 2, terminalMode: 'shell', terminalFrame,
-    stdout: 'Previously retained output', exitCode: 0 } };
-  const finished = f.render();
-  assert.equal(by(finished, 'aria-label', 'rerun'), undefined);
-  assert.equal(finished.some(node => node.type === 'select'), false);
-  assert.deepEqual(by(finished, 'className', 'dsh-run-notice').children, ['legacy-run']);
-  assert.ok(finished.some(node => node.children.includes('exitCode') && node.children.includes('0')));
-  assert.equal(terminal(finished).props.frame, terminalFrame);
-  assert.equal(terminal(finished).props.text, 'Previously retained output');
-  assert.equal(terminal(finished).props.enabled, false);
-  assert.equal(terminal(finished).props.active, false);
+  f.setHost({ id: 'remote', cwd: '/workspace' });
+  const nodes = f.render();
+  const button = by(nodes, 'aria-label', 'run');
+  assert.equal(button.props.disabled, true);
+  assert.equal(button.props.title, 'local-only');
+  button.props.onClick({ nativeEvent: { isTrusted: true } });
   assert.deepEqual(f.calls, []);
-
-  by(finished, 'aria-label', 'remove').props.onClick({ nativeEvent: { isTrusted: true } });
-  assert.deepEqual(f.calls, [['session', 'card-1', 'remove', { attempt: 2 }]]);
+  f.setHost(null);
+  assert.equal(by(f.render(), 'aria-label', 'run').props.disabled, false);
 });
 
 test('only a pointer click outside the card folds the active inline terminal', async () => {
@@ -607,9 +600,9 @@ test('an active inline terminal stays on its own card when a new card arrives', 
   const terminalFrame = frame('Still running');
   f.view.decisions['card-1'] = { phase: 'running', data: { attempt: 1, terminalReady: true,
     liveOutput: { terminalFrame } } };
-  f.view.proposals['card-2'] = { ...f.proposal, title: 'New card', callId: 'card-2', turn: 2 };
+  f.view.proposals['card-2'] = { ...f.proposal, title: 'New card', cardId: 'card-2', turn: 2 };
   const active = terminal(f.render()).props;
-  assert.equal(active.callId, 'card-1');
+  assert.equal(active.cardId, 'card-1');
   assert.equal(active.frame, terminalFrame);
   assert.equal(active.enabled, true);
   assert.equal(f.calls.length, 1);
